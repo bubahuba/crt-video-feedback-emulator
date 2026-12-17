@@ -3,8 +3,8 @@ import quadVert from './quad.vert?raw'
 import feedbackFrag from './feedback.frag?raw'
 import blitFrag from './blit.frag?raw'
 
-const ZOOM_MIN = 0.985
-const ZOOM_MAX = 1.18
+const ZOOM_MIN = 0.5
+const ZOOM_MAX = 2
 const TILT_MIN = -90
 const TILT_MAX = 90
 const TILT_SNAP_DEG = 3
@@ -17,7 +17,7 @@ const TILT_DRAG_SENS = 0.22
 
 const params = {
   zoom: 1.028,
-  tiltDeg: 0,
+  tiltDeg: 90,
   lookAt: [0, 0] as [number, number],
   decay: 0.9,
   contrast: 1.32,
