@@ -6,13 +6,23 @@
 const ACCOUNT_ID = '06657c7c1f257675fd7e26fe931c6f82'
 const WORKER_NAME = 'crt-video-feedback-emulator'
 
-const token = process.env.CLOUDFLARE_API_TOKEN
-if (!token) {
+/** User-owned token with Account → Workers Builds Configuration (Edit). */
+const adminToken = process.env.CLOUDFLARE_BUILDS_ADMIN_TOKEN ?? process.env.CLOUDFLARE_API_TOKEN
+/** Deploy token value (for registering as the build token secret). */
+const deployToken = process.env.CLOUDFLARE_API_TOKEN
+
+if (!adminToken) {
+  console.error('Set CLOUDFLARE_BUILDS_ADMIN_TOKEN (or CLOUDFLARE_API_TOKEN) in secrets.')
+  process.exit(1)
+}
+if (!deployToken) {
   console.error('CLOUDFLARE_API_TOKEN is not set')
   process.exit(1)
 }
 
-async function cf(path, { method = 'GET', body } = {}) {
+let activeToken = adminToken
+
+async function cf(path, { method = 'GET', body, token = activeToken } = {}) {
   const res = await fetch(`https://api.cloudflare.com/client/v4${path}`, {
     method,
     headers: {
@@ -29,8 +39,20 @@ async function cf(path, { method = 'GET', body } = {}) {
   return json.result
 }
 
-const verify = await cf('/user/tokens/verify')
-console.log(`Verified API token id=${verify.id} status=${verify.status}`)
+try {
+  await cf('/accounts/' + ACCOUNT_ID + '/builds/tokens')
+} catch (e) {
+  console.error(
+    'Cannot access Workers Builds API. Use a user-owned API token with ' +
+      'Account → Workers Builds Configuration (Edit), save it as GitHub secret ' +
+      'CLOUDFLARE_BUILDS_ADMIN_TOKEN, and re-run this workflow. Or fix in dashboard: ' +
+      'Worker → Settings → Builds → API token → Create new token → Save → Retry build.',
+  )
+  throw e
+}
+
+const verify = await cf('/user/tokens/verify', { token: deployToken })
+console.log(`Deploy API token id=${verify.id} status=${verify.status}`)
 
 const scripts = await cf(`/accounts/${ACCOUNT_ID}/workers/scripts`)
 const worker = scripts.find((s) => s.id === WORKER_NAME)
@@ -53,7 +75,7 @@ if (match?.build_token_uuid) {
     method: 'POST',
     body: {
       build_token_name: buildTokenName,
-      build_token_secret: token,
+      build_token_secret: deployToken,
       cloudflare_token_id: verify.id,
     },
   })

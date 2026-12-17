@@ -16,4 +16,5 @@ jobs:
       - name: Update Workers Builds API token
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_BUILDS_ADMIN_TOKEN: ${{ secrets.CLOUDFLARE_BUILDS_ADMIN_TOKEN }}
         run: node scripts/refresh-cloudflare-build-token.mjs
