@@ -182,29 +182,83 @@ const vao = gl.createVertexArray()
 gl.bindVertexArray(vao)
 
 let fbos: [Fbo, Fbo]
+let resizeScratch: Fbo | null = null
 let width = 0
 let height = 0
+let readIdx = 0
+
+function viewCssSize() {
+  const vv = window.visualViewport
+  return {
+    w: vv?.width ?? window.innerWidth,
+    h: vv?.height ?? window.innerHeight,
+    top: vv?.offsetTop ?? 0,
+    left: vv?.offsetLeft ?? 0,
+  }
+}
+
+function blitTexToFbo(dest: Fbo, tex: WebGLTexture) {
+  gl.bindFramebuffer(gl.FRAMEBUFFER, dest.fbo)
+  gl.viewport(0, 0, dest.w, dest.h)
+  gl.useProgram(blitProgram)
+  gl.activeTexture(gl.TEXTURE0)
+  gl.bindTexture(gl.TEXTURE_2D, tex)
+  gl.uniform1i(uBlit.tex, 0)
+  gl.uniform1f(uBlit.bwOverlay, 0)
+  gl.drawArrays(gl.TRIANGLES, 0, 3)
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+}
+
+function ensureResizeScratch(w: number, h: number) {
+  if (!resizeScratch || resizeScratch.w !== w || resizeScratch.h !== h) {
+    resizeScratch = createFbo(gl, w, h)
+  }
+  return resizeScratch
+}
 
 function layout() {
+  const { w: cssW, h: cssH, top, left } = viewCssSize()
   const dpr = Math.min(window.devicePixelRatio || 1, 1.5)
-  width = Math.max(1, Math.floor(window.innerWidth * dpr))
-  height = Math.max(1, Math.floor(window.innerHeight * dpr))
-  canvas.width = width
-  canvas.height = height
-  canvas.style.width = `${window.innerWidth}px`
-  canvas.style.height = `${window.innerHeight}px`
-  gl.viewport(0, 0, width, height)
+  const nextW = Math.max(1, Math.floor(cssW * dpr))
+  const nextH = Math.max(1, Math.floor(cssH * dpr))
+
+  canvas.style.width = `${cssW}px`
+  canvas.style.height = `${cssH}px`
+  canvas.style.top = `${top}px`
+  canvas.style.left = `${left}px`
+  canvas.style.position = 'fixed'
 
   if (!fbos) {
+    width = nextW
+    height = nextH
+    canvas.width = width
+    canvas.height = height
+    gl.viewport(0, 0, width, height)
     fbos = [createFbo(gl, width, height), createFbo(gl, width, height)]
     return
   }
+
+  if (nextW === width && nextH === height) return
+
+  const scratch = ensureResizeScratch(width, height)
+  blitTexToFbo(scratch, fbos[readIdx].tex)
+
+  width = nextW
+  height = nextH
+  canvas.width = width
+  canvas.height = height
+  gl.viewport(0, 0, width, height)
+
   resizeFbo(gl, fbos[0], width, height)
   resizeFbo(gl, fbos[1], width, height)
+  blitTexToFbo(fbos[0], scratch.tex)
+  blitTexToFbo(fbos[1], scratch.tex)
 }
 
 layout()
 window.addEventListener('resize', layout)
+window.visualViewport?.addEventListener('resize', layout)
+window.visualViewport?.addEventListener('scroll', layout)
 
 canvas.addEventListener(
   'wheel',
@@ -313,7 +367,6 @@ window.addEventListener('keydown', (e) => {
   }
 })
 
-let readIdx = 0
 let hueShift = 0
 let frame = 0
 const start = performance.now()
