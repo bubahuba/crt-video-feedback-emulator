@@ -16,8 +16,15 @@ jobs:
         with:
           node-version: "22"
           cache: npm
+      - name: Verify Cloudflare API token
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::error::CLOUDFLARE_API_TOKEN is missing. Add it under Settings → Secrets and variables → Actions → Secrets (repository secret). Do not use Actions Variables — the deploy workflow reads secrets.CLOUDFLARE_API_TOKEN only."
+            exit 1
+          fi
       - run: npm ci
       - run: npm run deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

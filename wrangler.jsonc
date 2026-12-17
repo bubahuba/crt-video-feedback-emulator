@@ -1,6 +1,7 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "crt-video-feedback-emulator",
+  "account_id": "06657c7c1f257675fd7e26fe931c6f82",
   "compatibility_date": "2025-12-17",
   "assets": {
     "directory": "./dist",

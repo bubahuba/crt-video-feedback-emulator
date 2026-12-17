@@ -9,6 +9,12 @@ npm install
 npm run dev
 ```
 
+## Deploy (Cloudflare Workers)
+
+```bash
+npm run deploy
+```
+
 ## Controls
 
 | Input | Action |
