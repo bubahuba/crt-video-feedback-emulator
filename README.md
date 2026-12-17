@@ -2,6 +2,8 @@
 
 Browser-based analog **video feedback** loop (camera → monitor) using WebGL2: zoom, tilt, pan, optional B/W view overlay.
 
+**Shader:** [CRT_Video_Feedback.fs](public/CRT_Video_Feedback.fs) (ISF) 
+
 ## Develop
 
 ```bash
