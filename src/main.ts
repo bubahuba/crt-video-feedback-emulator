@@ -42,10 +42,21 @@ function zoomToFocalMm(zoom: number) {
   return 24 + t * (135 - 24)
 }
 
-function panFromPointer(clientX: number, clientY: number) {
+function screenToSimNorm(clientX: number, clientY: number) {
   const rect = canvas.getBoundingClientRect()
-  const nx = (clientX - rect.left) / rect.width - 0.5
-  const ny = (clientY - rect.top) / rect.height - 0.5
+  let u = (clientX - rect.left) / rect.width
+  let v = (clientY - rect.top) / rect.height
+  const aspect = width / height
+  if (aspect > 1) {
+    u = (u - 0.5) / aspect + 0.5
+  } else if (aspect < 1) {
+    v = (v - 0.5) * aspect + 0.5
+  }
+  return { nx: u - 0.5, ny: v - 0.5 }
+}
+
+function panFromPointer(clientX: number, clientY: number) {
+  const { nx, ny } = screenToSimNorm(clientX, clientY)
   params.lookAt[0] = nx * PAN_TAP_SCALE
   params.lookAt[1] = -ny * PAN_TAP_SCALE
   clampPan(params.lookAt)
@@ -176,6 +187,7 @@ const uFeedback = {
 const uBlit = {
   tex: gl.getUniformLocation(blitProgram, 'uTex'),
   bwOverlay: gl.getUniformLocation(blitProgram, 'uBwOverlay'),
+  destAspect: gl.getUniformLocation(blitProgram, 'uDestAspect'),
 }
 
 const vao = gl.createVertexArray()
@@ -185,6 +197,7 @@ let fbos: [Fbo, Fbo]
 let resizeScratch: Fbo | null = null
 let width = 0
 let height = 0
+let simSize = 0
 let readIdx = 0
 
 function viewCssSize() {
@@ -197,7 +210,7 @@ function viewCssSize() {
   }
 }
 
-function blitTexToFbo(dest: Fbo, tex: WebGLTexture) {
+function blitTexToFbo(dest: Fbo, tex: WebGLTexture, destAspect = 0) {
   gl.bindFramebuffer(gl.FRAMEBUFFER, dest.fbo)
   gl.viewport(0, 0, dest.w, dest.h)
   gl.useProgram(blitProgram)
@@ -205,6 +218,7 @@ function blitTexToFbo(dest: Fbo, tex: WebGLTexture) {
   gl.bindTexture(gl.TEXTURE_2D, tex)
   gl.uniform1i(uBlit.tex, 0)
   gl.uniform1f(uBlit.bwOverlay, 0)
+  gl.uniform1f(uBlit.destAspect, destAspect)
   gl.drawArrays(gl.TRIANGLES, 0, 3)
   gl.bindFramebuffer(gl.FRAMEBUFFER, null)
 }
@@ -221,6 +235,7 @@ function layout() {
   const dpr = Math.min(window.devicePixelRatio || 1, 1.5)
   const nextW = Math.max(1, Math.floor(cssW * dpr))
   const nextH = Math.max(1, Math.floor(cssH * dpr))
+  const nextSim = Math.max(1, Math.floor(Math.min(cssW, cssH) * dpr))
 
   canvas.style.width = `${cssW}px`
   canvas.style.height = `${cssH}px`
@@ -231,26 +246,32 @@ function layout() {
   if (!fbos) {
     width = nextW
     height = nextH
+    simSize = nextSim
     canvas.width = width
     canvas.height = height
-    gl.viewport(0, 0, width, height)
-    fbos = [createFbo(gl, width, height), createFbo(gl, width, height)]
+    fbos = [createFbo(gl, simSize, simSize), createFbo(gl, simSize, simSize)]
     return
   }
 
-  if (nextW === width && nextH === height) return
+  const canvasChanged = nextW !== width || nextH !== height
+  const simChanged = nextSim !== simSize
+  if (!canvasChanged && !simChanged) return
 
-  const scratch = ensureResizeScratch(width, height)
+  if (canvasChanged) {
+    width = nextW
+    height = nextH
+    canvas.width = width
+    canvas.height = height
+  }
+
+  if (!simChanged) return
+
+  const scratch = ensureResizeScratch(simSize, simSize)
   blitTexToFbo(scratch, fbos[readIdx].tex)
 
-  width = nextW
-  height = nextH
-  canvas.width = width
-  canvas.height = height
-  gl.viewport(0, 0, width, height)
-
-  resizeFbo(gl, fbos[0], width, height)
-  resizeFbo(gl, fbos[1], width, height)
+  simSize = nextSim
+  resizeFbo(gl, fbos[0], simSize, simSize)
+  resizeFbo(gl, fbos[1], simSize, simSize)
   blitTexToFbo(fbos[0], scratch.tex)
   blitTexToFbo(fbos[1], scratch.tex)
 }
@@ -422,6 +443,7 @@ function draw() {
   gl.bindTexture(gl.TEXTURE_2D, write.tex)
   gl.uniform1i(uBlit.tex, 0)
   gl.uniform1f(uBlit.bwOverlay, bwOverlay ? 1 : 0)
+  gl.uniform1f(uBlit.destAspect, width / height)
   gl.drawArrays(gl.TRIANGLES, 0, 3)
 
   readIdx = writeIdx
