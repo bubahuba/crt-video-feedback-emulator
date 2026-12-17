@@ -15,7 +15,12 @@ npm run dev
 npm run deploy
 ```
 
-Serves the built app from the Worker at **https://feedback.rgb.sk** (requires `wrangler` login and the `rgb.sk` zone on your Cloudflare account).
+Serves the built app from the Worker at **https://feedback.rgb.sk**.
+
+1. Log in once: `npx wrangler login` (zone **rgb.sk** must be on your Cloudflare account).
+2. Deploy: `npm run deploy`
+
+Or add GitHub Actions secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` — pushes to `main` run [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml).
 
 ## Controls
 
