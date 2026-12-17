@@ -48,9 +48,9 @@ function screenToSimNorm(clientX: number, clientY: number) {
   let v = (clientY - rect.top) / rect.height
   const aspect = width / height
   if (aspect > 1) {
-    u = (u - 0.5) / aspect + 0.5
+    v = (v - 0.5) / aspect + 0.5
   } else if (aspect < 1) {
-    v = (v - 0.5) * aspect + 0.5
+    u = (u - 0.5) * aspect + 0.5
   }
   return { nx: u - 0.5, ny: v - 0.5 }
 }

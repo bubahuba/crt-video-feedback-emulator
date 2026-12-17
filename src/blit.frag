@@ -10,10 +10,11 @@ in vec2 vUv;
 out vec4 fragColor;
 
 vec2 coverUv(vec2 uv, float destAspect) {
+  // Square texture (1:1) → cover a W×H viewport (destAspect = W/H).
   if (destAspect > 1.0) {
-    uv.x = (uv.x - 0.5) / destAspect + 0.5;
+    uv.y = (uv.y - 0.5) / destAspect + 0.5;
   } else if (destAspect < 1.0) {
-    uv.y = (uv.y - 0.5) * destAspect + 0.5;
+    uv.x = (uv.x - 0.5) * destAspect + 0.5;
   }
   return uv;
 }
