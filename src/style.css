@@ -1,0 +1,38 @@
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #000;
+}
+
+#feedback {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+}
+
+#monitor {
+  display: none;
+  position: fixed;
+  left: 12px;
+  top: 12px;
+  z-index: 1;
+  margin: 0;
+  font: 13px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: rgba(255, 255, 255, 0.88);
+  pointer-events: none;
+  user-select: none;
+  white-space: pre;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95);
+}
+
+#monitor.visible {
+  display: block;
+}

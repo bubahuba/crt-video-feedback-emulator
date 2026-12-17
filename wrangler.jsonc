@@ -1,0 +1,15 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "crt-video-feedback-emulator",
+  "compatibility_date": "2025-12-17",
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "single-page-application"
+  },
+  "routes": [
+    {
+      "pattern": "feedback.rgb.sk",
+      "custom_domain": true
+    }
+  ]
+}

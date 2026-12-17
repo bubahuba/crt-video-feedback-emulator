@@ -1,0 +1,18 @@
+{
+  "name": "crt-video-feedback-emulator",
+  "private": false,
+  "version": "0.1.0",
+  "description": "CRT video feedback emulator",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "deploy": "npm run build && wrangler deploy"
+  },
+  "devDependencies": {
+    "typescript": "~7.0.2",
+    "vite": "^8.4.3",
+    "wrangler": "^4.175.0"
+  }
+}
