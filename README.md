@@ -21,7 +21,7 @@ npm run deploy
 
 | Input | Action |
 |--------|--------|
-| Wheel | Zoom (focal length) |
+| Wheel / pinch | Zoom (focal length) |
 | Drag | Tilt |
 | Tap / arrows | Pan |
 | `C` | B/W display overlay |

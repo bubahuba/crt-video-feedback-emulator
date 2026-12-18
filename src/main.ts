@@ -297,19 +297,100 @@ let didTiltDrag = false
 let downX = 0
 let downY = 0
 let dragStartTilt = 0
+let pinching = false
+let pinchStartDist = 0
+let pinchStartZoom = params.zoom
+let pinchDriver: 'none' | 'pointer' | 'touch' = 'none'
+
+const pointers = new Map<number, { x: number; y: number }>()
+
+function setZoom(zoom: number) {
+  params.zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoom))
+}
+
+function pointerSpan() {
+  const pts = [...pointers.values()]
+  if (pts.length < 2) return 0
+  return Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y)
+}
+
+function touchSpan(touches: TouchList) {
+  return Math.hypot(
+    touches[0].clientX - touches[1].clientX,
+    touches[0].clientY - touches[1].clientY,
+  )
+}
+
+function startPinch(dist: number, driver: 'pointer' | 'touch') {
+  pinching = true
+  didTiltDrag = true
+  pinchDriver = driver
+  pinchStartDist = dist
+  pinchStartZoom = params.zoom
+  canvas.style.cursor = 'grab'
+}
+
+function zoomByPinch(dist: number) {
+  if (pinchStartDist < 1) {
+    pinchStartDist = dist
+    pinchStartZoom = params.zoom
+    return
+  }
+  setZoom(pinchStartZoom * (dist / pinchStartDist))
+}
+
+function finishGesture(clientX: number, clientY: number) {
+  const consumed = didTiltDrag || pinching
+  pointerDown = false
+  pinching = false
+  pinchDriver = 'none'
+  if (!consumed) {
+    panFromPointer(clientX, clientY)
+  } else {
+    const prevTilt = params.tiltDeg
+    params.tiltDeg = clampTilt(params.tiltDeg)
+    if (params.tiltDeg === 0 && Math.abs(prevTilt) > TILT_SNAP_DEG) {
+      clearFeedbackBuffers()
+    }
+  }
+  canvas.style.cursor = 'grab'
+}
 
 canvas.addEventListener('pointerdown', (e) => {
-  if (e.button !== 0) return
-  pointerDown = true
-  didTiltDrag = false
-  downX = e.clientX
-  downY = e.clientY
-  dragStartTilt = params.tiltDeg
-  canvas.setPointerCapture(e.pointerId)
+  if (e.pointerType === 'mouse' && e.button !== 0) return
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+
+  if (pointers.size >= 2) {
+    if (pinchDriver !== 'touch') startPinch(pointerSpan(), 'pointer')
+  } else {
+    pointerDown = true
+    didTiltDrag = false
+    pinching = false
+    pinchDriver = 'none'
+    downX = e.clientX
+    downY = e.clientY
+    dragStartTilt = params.tiltDeg
+  }
+
+  try {
+    canvas.setPointerCapture(e.pointerId)
+  } catch {
+    // Synthetic events and already-ended touches have nothing to capture.
+  }
 })
 
 canvas.addEventListener('pointermove', (e) => {
-  if (!pointerDown) return
+  const point = pointers.get(e.pointerId)
+  if (!point) return
+  point.x = e.clientX
+  point.y = e.clientY
+
+  if (pinchDriver === 'pointer' && pointers.size >= 2) {
+    zoomByPinch(pointerSpan())
+    return
+  }
+  if (pinching || !pointerDown) return
+
   const dx = e.clientX - downX
   const dy = e.clientY - downY
   if (!didTiltDrag && Math.hypot(dx, dy) >= DRAG_THRESHOLD_PX) {
@@ -327,25 +408,104 @@ canvas.addEventListener('dblclick', (e) => {
 })
 
 const endPointer = (e: PointerEvent) => {
-  if (!pointerDown) return
-  pointerDown = false
-  if (!didTiltDrag) {
-    panFromPointer(e.clientX, e.clientY)
-  } else {
-    const prevTilt = params.tiltDeg
-    params.tiltDeg = clampTilt(params.tiltDeg)
-    if (params.tiltDeg === 0 && Math.abs(prevTilt) > TILT_SNAP_DEG) {
-      clearFeedbackBuffers()
-    }
-  }
+  if (!pointers.has(e.pointerId)) return
+  pointers.delete(e.pointerId)
   if (canvas.hasPointerCapture(e.pointerId)) {
     canvas.releasePointerCapture(e.pointerId)
   }
-  canvas.style.cursor = 'grab'
+
+  // A touch-driven pinch owns its own end. Pointerup still fires for the
+  // first finger on browsers that never emit a second pointer.
+  if (pinchDriver === 'touch') {
+    if (pointers.size === 0) pointerDown = false
+    return
+  }
+
+  if (pointers.size >= 2) {
+    startPinch(pointerSpan(), 'pointer')
+    return
+  }
+
+  if (pointers.size === 1) {
+    const remaining = [...pointers.values()][0]
+    pointerDown = true
+    pinching = false
+    didTiltDrag = true
+    downX = remaining.x
+    downY = remaining.y
+    dragStartTilt = params.tiltDeg
+    canvas.style.cursor = 'grab'
+    return
+  }
+
+  finishGesture(e.clientX, e.clientY)
 }
 
 canvas.addEventListener('pointerup', endPointer)
 canvas.addEventListener('pointercancel', endPointer)
+
+canvas.addEventListener(
+  'touchstart',
+  (e) => {
+    if (e.touches.length < 2) return
+    // Touch events carry both fingers even when the second pointer never arrives.
+    e.preventDefault()
+    startPinch(touchSpan(e.touches), 'touch')
+  },
+  { passive: false },
+)
+
+canvas.addEventListener(
+  'touchmove',
+  (e) => {
+    if (e.touches.length < 2) return
+    e.preventDefault()
+    if (pinchDriver !== 'touch') startPinch(touchSpan(e.touches), 'touch')
+    zoomByPinch(touchSpan(e.touches))
+  },
+  { passive: false },
+)
+
+canvas.addEventListener(
+  'touchend',
+  (e) => {
+    if (pinchDriver === 'pointer' && pointers.size >= 2) return
+    if (e.touches.length >= 2) {
+      if (pinchDriver === 'touch') {
+        pinchStartDist = touchSpan(e.touches)
+        pinchStartZoom = params.zoom
+      }
+      return
+    }
+    if (e.touches.length === 1) {
+      if (pinchDriver === 'touch' || pinching) {
+        pinching = false
+        pinchDriver = 'none'
+        pointerDown = true
+        didTiltDrag = true
+        downX = e.touches[0].clientX
+        downY = e.touches[0].clientY
+        dragStartTilt = params.tiltDeg
+      }
+      return
+    }
+    if (pinchDriver === 'touch') {
+      const t = e.changedTouches[0]
+      finishGesture(t ? t.clientX : 0, t ? t.clientY : 0)
+    }
+  },
+  { passive: false },
+)
+
+canvas.addEventListener('touchcancel', () => {
+  if (pinchDriver !== 'touch') return
+  pinching = false
+  pinchDriver = 'none'
+  pointerDown = false
+  canvas.style.cursor = 'grab'
+})
+
+canvas.addEventListener('contextmenu', (e) => e.preventDefault())
 canvas.style.cursor = 'grab'
 canvas.style.touchAction = 'none'
 
