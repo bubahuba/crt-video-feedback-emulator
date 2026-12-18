@@ -88,6 +88,13 @@ body {
   cursor: pointer;
 }
 
+.monitor-sound-hint {
+  flex-basis: 100%;
+  font-size: 12px;
+  line-height: 1.35;
+  color: rgba(255, 255, 255, 0.58);
+}
+
 .monitor-sound-source {
   color: rgba(180, 220, 255, 0.95);
   text-decoration: underline;

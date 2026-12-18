@@ -258,22 +258,19 @@ dfmLink.target = '_blank'
 dfmLink.rel = 'noopener noreferrer'
 dfmLink.textContent = 'DFM.nu'
 
+const soundHint = document.createElement('span')
+soundHint.className = 'monitor-sound-hint'
+soundHint.hidden = true
+soundHint.textContent = 'click anywhere to start radio'
+
 soundToggleLabel.append(soundLabel, soundToggle)
-soundRow.append(soundToggleLabel, dfmLink)
+soundRow.append(soundToggleLabel, dfmLink, soundHint)
 hud.appendChild(soundRow)
 
 let soundPendingPlay = false
 
-function isEmbeddedInIframe() {
-  try {
-    return window.self !== window.top
-  } catch {
-    return true
-  }
-}
-
 function defaultSoundOn() {
-  return !isEmbeddedInIframe()
+  return false
 }
 
 function loadSoundOn() {
@@ -286,11 +283,77 @@ function loadSoundOn() {
   }
 }
 
-function tryPlayStream() {
+function streamIsAudible() {
+  return (
+    !bgAudio.paused &&
+    bgAudio.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
+    !bgAudio.error
+  )
+}
+
+function updateSoundHint() {
+  soundHint.hidden = !(soundToggle.checked && soundPendingPlay)
+}
+
+function attemptStreamPlay() {
+  if (!soundToggle.checked) {
+    updateSoundHint()
+    return
+  }
+  if (streamIsAudible()) {
+    soundPendingPlay = false
+    updateSoundHint()
+    return
+  }
+  if (bgAudio.networkState === HTMLMediaElement.NETWORK_EMPTY) {
+    bgAudio.load()
+  }
+  const playPromise = bgAudio.play()
+  if (playPromise === undefined) return
+  void playPromise
+    .then(() => {
+      soundPendingPlay = !streamIsAudible()
+      updateSoundHint()
+    })
+    .catch(() => {
+      soundPendingPlay = true
+      updateSoundHint()
+    })
+}
+
+function attemptStreamPlayFromUserGesture() {
   if (!soundToggle.checked) return
-  void bgAudio.play().catch(() => {
+  attemptStreamPlay()
+}
+
+bgAudio.addEventListener('playing', () => {
+  soundPendingPlay = false
+  updateSoundHint()
+})
+bgAudio.addEventListener('pause', () => {
+  if (soundToggle.checked) soundPendingPlay = true
+  updateSoundHint()
+})
+bgAudio.addEventListener('error', () => {
+  soundPendingPlay = true
+  updateSoundHint()
+})
+
+function tryAutoplaySoundIfEnabled() {
+  if (!soundToggle.checked) return
+  attemptStreamPlay()
+}
+
+function applyInitialSoundState() {
+  const on = loadSoundOn()
+  soundToggle.checked = on
+  if (on) {
     soundPendingPlay = true
-  })
+  } else {
+    soundPendingPlay = false
+    bgAudio.pause()
+  }
+  updateSoundHint()
 }
 
 function setStreamSound(on: boolean) {
@@ -300,20 +363,13 @@ function setStreamSound(on: boolean) {
   } catch {
     // private browsing
   }
-  if (on) {
-    soundPendingPlay = false
-    tryPlayStream()
-  } else {
+  if (!on) {
     soundPendingPlay = false
     bgAudio.pause()
+    updateSoundHint()
+    return
   }
-}
-
-function resumeSoundIfPending() {
-  if (!soundPendingPlay || !soundToggle.checked) return
-  void bgAudio.play().then(() => {
-    soundPendingPlay = false
-  })
+  attemptStreamPlay()
 }
 
 soundToggleLabel.addEventListener('pointerdown', (e) => e.stopPropagation())
@@ -321,9 +377,21 @@ dfmLink.addEventListener('pointerdown', (e) => e.stopPropagation())
 soundToggle.addEventListener('change', () => {
   setStreamSound(soundToggle.checked)
 })
+soundToggle.addEventListener('click', () => {
+  if (soundToggle.checked) attemptStreamPlay()
+})
 
-setStreamSound(loadSoundOn())
-canvas.addEventListener('pointerdown', resumeSoundIfPending)
+applyInitialSoundState()
+
+window.addEventListener('load', tryAutoplaySoundIfEnabled)
+window.addEventListener('pageshow', (e) => {
+  if (e.persisted) tryAutoplaySoundIfEnabled()
+})
+
+const soundGestureUnlockOpts = { capture: true, passive: true } as const
+window.addEventListener('pointerdown', attemptStreamPlayFromUserGesture, soundGestureUnlockOpts)
+window.addEventListener('click', attemptStreamPlayFromUserGesture, soundGestureUnlockOpts)
+window.addEventListener('keydown', attemptStreamPlayFromUserGesture, soundGestureUnlockOpts)
 
 const shaderDownload = document.createElement('a')
 shaderDownload.id = 'shader-download'
@@ -586,6 +654,7 @@ function finishGesture(clientX: number, clientY: number) {
 }
 
 canvas.addEventListener('pointerdown', (e) => {
+  attemptStreamPlayFromUserGesture()
   if (e.pointerType === 'mouse' && e.button !== 0) return
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
 
