@@ -227,6 +227,92 @@ monitorKeys.textContent =
   'C color · I panel · hold panel · drag ↔ tilt ↕ color'
 hud.appendChild(monitorKeys)
 
+const BG_STREAM_URL = 'https://giss.tv:667/dfm_1.mp3'
+const SOUND_STORAGE_KEY = 'crt-sound-on'
+
+const bgAudio = document.createElement('audio')
+bgAudio.preload = 'none'
+bgAudio.src = BG_STREAM_URL
+bgAudio.setAttribute('playsinline', '')
+document.body.appendChild(bgAudio)
+
+const soundRow = document.createElement('div')
+soundRow.id = 'monitor-sound'
+
+const soundToggleLabel = document.createElement('label')
+soundToggleLabel.className = 'monitor-sound-toggle'
+soundToggleLabel.title = 'Background radio stream'
+
+const soundLabel = document.createElement('span')
+soundLabel.textContent = 'sound'
+
+const soundToggle = document.createElement('input')
+soundToggle.type = 'checkbox'
+soundToggle.id = 'monitor-sound-toggle'
+soundToggle.role = 'switch'
+
+const dfmLink = document.createElement('a')
+dfmLink.className = 'monitor-sound-source'
+dfmLink.href = 'https://dfm.nu'
+dfmLink.target = '_blank'
+dfmLink.rel = 'noopener noreferrer'
+dfmLink.textContent = 'DFM.nu'
+
+soundToggleLabel.append(soundLabel, soundToggle)
+soundRow.append(soundToggleLabel, dfmLink)
+hud.appendChild(soundRow)
+
+let soundPendingPlay = false
+
+function loadSoundOn() {
+  try {
+    const saved = localStorage.getItem(SOUND_STORAGE_KEY)
+    if (saved === null) return true
+    return saved === '1'
+  } catch {
+    return true
+  }
+}
+
+function tryPlayStream() {
+  if (!soundToggle.checked) return
+  void bgAudio.play().catch(() => {
+    soundPendingPlay = true
+  })
+}
+
+function setStreamSound(on: boolean) {
+  soundToggle.checked = on
+  try {
+    localStorage.setItem(SOUND_STORAGE_KEY, on ? '1' : '0')
+  } catch {
+    // private browsing
+  }
+  if (on) {
+    soundPendingPlay = false
+    tryPlayStream()
+  } else {
+    soundPendingPlay = false
+    bgAudio.pause()
+  }
+}
+
+function resumeSoundIfPending() {
+  if (!soundPendingPlay || !soundToggle.checked) return
+  void bgAudio.play().then(() => {
+    soundPendingPlay = false
+  })
+}
+
+soundToggleLabel.addEventListener('pointerdown', (e) => e.stopPropagation())
+dfmLink.addEventListener('pointerdown', (e) => e.stopPropagation())
+soundToggle.addEventListener('change', () => {
+  setStreamSound(soundToggle.checked)
+})
+
+setStreamSound(loadSoundOn())
+canvas.addEventListener('pointerdown', resumeSoundIfPending)
+
 const shaderDownload = document.createElement('a')
 shaderDownload.id = 'shader-download'
 shaderDownload.href = '/CRT_Video_Feedback.fs'
