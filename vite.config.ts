@@ -10,6 +10,7 @@ export default defineConfig({
         'favicon.png',
         'favicon.svg',
         'apple-touch-icon.png',
+        'icon-192.png',
         'icon-512.png',
         'og-image.jpg',
         'CRT_Video_Feedback.fs',
@@ -34,6 +35,11 @@ export default defineConfig({
           {
             src: 'apple-touch-icon.png',
             sizes: '180x180',
+            type: 'image/png',
+          },
+          {
+            src: 'icon-192.png',
+            sizes: '192x192',
             type: 'image/png',
           },
           {
