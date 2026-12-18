@@ -5,7 +5,7 @@
   "description": "CRT video feedback emulator",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "vite --config vite.config.ts",
     "build": "tsc && vite build",
     "preview": "vite preview",
     "deploy": "npm run build && wrangler deploy"
@@ -13,6 +13,7 @@
   "devDependencies": {
     "typescript": "~7.0.2",
     "vite": "^8.4.3",
+    "vite-plugin-pwa": "^2.0.0",
     "wrangler": "^4.175.0"
   }
 }

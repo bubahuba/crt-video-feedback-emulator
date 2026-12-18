@@ -2,27 +2,30 @@ import './style.css'
 import quadVert from './quad.vert?raw'
 import feedbackFrag from './feedback.frag?raw'
 import blitFrag from './blit.frag?raw'
+import seedFrag from './seed.frag?raw'
 
 const ZOOM_MIN = 0.5
 const ZOOM_MAX = 2
-const TILT_MIN = -90
-const TILT_MAX = 90
+const TILT_MIN = -180
+const TILT_MAX = 180
 const TILT_SNAP_DEG = 3
-const PAN_MIN = -0.18
-const PAN_MAX = 0.18
+const PAN_MIN = -0.5
+const PAN_MAX = 0.5
 const PAN_STEP = 0.005
-const PAN_TAP_SCALE = 0.22
 const DRAG_THRESHOLD_PX = 10
 const TILT_DRAG_SENS = 0.22
+const COLOR_DRAG_STEP_PX = 42
+const LONG_PRESS_MS = 520
 
 const params = {
-  zoom: 1.028,
-  tiltDeg: 90,
+  zoom: 0.991892, // ~60.4 mm focal
+  tiltDeg: -26.07,
   lookAt: [0, 0] as [number, number],
   decay: 0.9,
   contrast: 1.32,
   hueRate: 0.0018,
   rgbSplit: 0.004,
+  phosphorSplit: 0.00095,
   noise: 0.028,
   gain: 0.33,
 }
@@ -30,6 +33,24 @@ const params = {
 function clampTilt(deg: number) {
   const clamped = Math.min(TILT_MAX, Math.max(TILT_MIN, deg))
   return Math.abs(clamped) <= TILT_SNAP_DEG ? 0 : clamped
+}
+
+function snapTiltIfLevel() {
+  const prev = params.tiltDeg
+  params.tiltDeg = clampTilt(params.tiltDeg)
+  if (params.tiltDeg === 0 && Math.abs(prev) > TILT_SNAP_DEG) clearFeedbackBuffers()
+}
+
+/** Emergent star arms from rotation per pass: ~180/|tilt| (30°→6) or ~360/|tilt| (90°→4). */
+function starBeamsEstimate(tiltDeg: number) {
+  const a = Math.abs(tiltDeg)
+  if (a < TILT_SNAP_DEG) return 0
+  const n180 = 180 / a
+  const n360 = 360 / a
+  const nearInt = (n: number) => Math.abs(n - Math.round(n)) < 0.08
+  if (nearInt(n360)) return Math.round(n360)
+  if (nearInt(n180)) return Math.round(n180)
+  return Math.round(n180)
 }
 
 function clampPan(lookAt: [number, number]) {
@@ -57,8 +78,9 @@ function screenToSimNorm(clientX: number, clientY: number) {
 
 function panFromPointer(clientX: number, clientY: number) {
   const { nx, ny } = screenToSimNorm(clientX, clientY)
-  params.lookAt[0] = nx * PAN_TAP_SCALE
-  params.lookAt[1] = -ny * PAN_TAP_SCALE
+  // Warp pivots at 0.5 + lookAt; nx/nv are click offset from sim square center.
+  params.lookAt[0] = nx
+  params.lookAt[1] = -ny
   clampPan(params.lookAt)
 }
 
@@ -66,6 +88,20 @@ function nudgePan(dx: number, dy: number) {
   params.lookAt[0] += dx
   params.lookAt[1] += dy
   clampPan(params.lookAt)
+}
+
+function seedFeedbackBuffers() {
+  if (!fbos) return
+  gl.useProgram(seedProgram)
+  gl.bindVertexArray(vao)
+  for (const target of fbos) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo)
+    gl.viewport(0, 0, target.w, target.h)
+    gl.uniform2f(uSeed.texSize, target.w, target.h)
+    gl.drawArrays(gl.TRIANGLES, 0, 3)
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+  gl.viewport(0, 0, width, height)
 }
 
 function clearFeedbackBuffers() {
@@ -78,6 +114,7 @@ function clearFeedbackBuffers() {
   }
   gl.bindFramebuffer(gl.FRAMEBUFFER, null)
   gl.viewport(0, 0, width, height)
+  seedFeedbackBuffers()
   readIdx = 0
   frame = 0
 }
@@ -158,9 +195,77 @@ const canvas = document.createElement('canvas')
 canvas.id = 'feedback'
 document.body.appendChild(canvas)
 
-const hud = document.createElement('p')
+const hud = document.createElement('div')
 hud.id = 'monitor'
+
+const COLOR_MODE_LABELS = [
+  'color',
+  'red',
+  'green',
+  'blue',
+  'inv color',
+  'inv red',
+  'inv green',
+  'inv blue',
+] as const
+
+let colorMode = 4 // inv color
+
+const monitorStats = document.createElement('pre')
+monitorStats.id = 'monitor-stats'
+hud.appendChild(monitorStats)
+
+const viewModeBtn = document.createElement('button')
+viewModeBtn.id = 'view-mode'
+viewModeBtn.type = 'button'
+viewModeBtn.title = 'Tap to cycle color mode'
+hud.appendChild(viewModeBtn)
+
+const monitorKeys = document.createElement('p')
+monitorKeys.id = 'monitor-keys'
+monitorKeys.textContent =
+  'C color · I panel · hold panel · drag ↔ tilt ↕ color'
+hud.appendChild(monitorKeys)
+
+const shaderDownload = document.createElement('a')
+shaderDownload.id = 'shader-download'
+shaderDownload.href = '/CRT_Video_Feedback.fs'
+shaderDownload.download = 'CRT_Video_Feedback.fs'
+shaderDownload.textContent = 'Download ISF Shader'
+shaderDownload.className = 'monitor-link'
+hud.appendChild(shaderDownload)
+
+const creditLink = document.createElement('a')
+creditLink.id = 'monitor-credit'
+creditLink.className = 'monitor-link'
+creditLink.href = 'https://huba.sk/work/video-feedback'
+creditLink.target = '_blank'
+creditLink.rel = 'noopener noreferrer'
+creditLink.textContent = 'created by huba'
+hud.appendChild(creditLink)
+
 document.body.appendChild(hud)
+
+function cycleColorMode(step = 1) {
+  const n = COLOR_MODE_LABELS.length
+  colorMode = (((colorMode + step) % n) + n) % n
+  updateMonitor()
+}
+
+viewModeBtn.addEventListener('click', (e) => {
+  e.preventDefault()
+  e.stopPropagation()
+  cycleColorMode(1)
+})
+
+let monitorVisible = true
+hud.classList.add('visible')
+
+function toggleMonitorPanel() {
+  monitorVisible = !monitorVisible
+  hud.classList.toggle('visible', monitorVisible)
+  if (monitorVisible) updateMonitor()
+}
 
 const glContext = canvas.getContext('webgl2', { alpha: false, antialias: false })
 if (!glContext) throw new Error('WebGL2 is required')
@@ -168,6 +273,11 @@ const gl: WebGL2RenderingContext = glContext
 
 const feedbackProgram = createProgram(gl, quadVert, feedbackFrag)
 const blitProgram = createProgram(gl, quadVert, blitFrag)
+const seedProgram = createProgram(gl, quadVert, seedFrag)
+
+const uSeed = {
+  texSize: gl.getUniformLocation(seedProgram, 'uTexSize'),
+}
 
 const uFeedback = {
   prev: gl.getUniformLocation(feedbackProgram, 'uPrev'),
@@ -179,6 +289,7 @@ const uFeedback = {
   hueShift: gl.getUniformLocation(feedbackProgram, 'uHueShift'),
   rgbSplit: gl.getUniformLocation(feedbackProgram, 'uRgbSplit'),
   rgbSplitAmt: gl.getUniformLocation(feedbackProgram, 'uRgbSplitAmt'),
+  phosphorSplit: gl.getUniformLocation(feedbackProgram, 'uPhosphorSplit'),
   noise: gl.getUniformLocation(feedbackProgram, 'uNoise'),
   gain: gl.getUniformLocation(feedbackProgram, 'uGain'),
   time: gl.getUniformLocation(feedbackProgram, 'uTime'),
@@ -186,7 +297,7 @@ const uFeedback = {
 
 const uBlit = {
   tex: gl.getUniformLocation(blitProgram, 'uTex'),
-  bwOverlay: gl.getUniformLocation(blitProgram, 'uBwOverlay'),
+  colorMode: gl.getUniformLocation(blitProgram, 'uColorMode'),
   destAspect: gl.getUniformLocation(blitProgram, 'uDestAspect'),
 }
 
@@ -217,7 +328,7 @@ function blitTexToFbo(dest: Fbo, tex: WebGLTexture, destAspect = 0) {
   gl.activeTexture(gl.TEXTURE0)
   gl.bindTexture(gl.TEXTURE_2D, tex)
   gl.uniform1i(uBlit.tex, 0)
-  gl.uniform1f(uBlit.bwOverlay, 0)
+  gl.uniform1f(uBlit.colorMode, 0)
   gl.uniform1f(uBlit.destAspect, destAspect)
   gl.drawArrays(gl.TRIANGLES, 0, 3)
   gl.bindFramebuffer(gl.FRAMEBUFFER, null)
@@ -250,6 +361,7 @@ function layout() {
     canvas.width = width
     canvas.height = height
     fbos = [createFbo(gl, simSize, simSize), createFbo(gl, simSize, simSize)]
+    seedFeedbackBuffers()
     return
   }
 
@@ -297,12 +409,33 @@ let didTiltDrag = false
 let downX = 0
 let downY = 0
 let dragStartTilt = 0
+let dragStartColorMode = colorMode
 let pinching = false
 let pinchStartDist = 0
 let pinchStartZoom = params.zoom
 let pinchDriver: 'none' | 'pointer' | 'touch' = 'none'
+let longPressTimer: ReturnType<typeof setTimeout> | null = null
+let longPressHandled = false
 
 const pointers = new Map<number, { x: number; y: number }>()
+
+function clearLongPressTimer() {
+  if (longPressTimer !== null) {
+    clearTimeout(longPressTimer)
+    longPressTimer = null
+  }
+}
+
+function scheduleLongPress(pointerType: string) {
+  clearLongPressTimer()
+  if (pointerType === 'mouse') return
+  longPressTimer = setTimeout(() => {
+    longPressTimer = null
+    longPressHandled = true
+    didTiltDrag = true
+    toggleMonitorPanel()
+  }, LONG_PRESS_MS)
+}
 
 function setZoom(zoom: number) {
   params.zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoom))
@@ -340,18 +473,16 @@ function zoomByPinch(dist: number) {
 }
 
 function finishGesture(clientX: number, clientY: number) {
-  const consumed = didTiltDrag || pinching
+  clearLongPressTimer()
+  const consumed = didTiltDrag || pinching || longPressHandled
   pointerDown = false
   pinching = false
   pinchDriver = 'none'
+  longPressHandled = false
   if (!consumed) {
     panFromPointer(clientX, clientY)
   } else {
-    const prevTilt = params.tiltDeg
-    params.tiltDeg = clampTilt(params.tiltDeg)
-    if (params.tiltDeg === 0 && Math.abs(prevTilt) > TILT_SNAP_DEG) {
-      clearFeedbackBuffers()
-    }
+    snapTiltIfLevel()
   }
   canvas.style.cursor = 'grab'
 }
@@ -361,15 +492,19 @@ canvas.addEventListener('pointerdown', (e) => {
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
 
   if (pointers.size >= 2) {
+    clearLongPressTimer()
     if (pinchDriver !== 'touch') startPinch(pointerSpan(), 'pointer')
   } else {
     pointerDown = true
     didTiltDrag = false
+    longPressHandled = false
     pinching = false
     pinchDriver = 'none'
     downX = e.clientX
     downY = e.clientY
     dragStartTilt = params.tiltDeg
+    dragStartColorMode = colorMode
+    scheduleLongPress(e.pointerType)
   }
 
   try {
@@ -394,11 +529,20 @@ canvas.addEventListener('pointermove', (e) => {
   const dx = e.clientX - downX
   const dy = e.clientY - downY
   if (!didTiltDrag && Math.hypot(dx, dy) >= DRAG_THRESHOLD_PX) {
+    clearLongPressTimer()
     didTiltDrag = true
     canvas.style.cursor = 'grabbing'
   }
   if (didTiltDrag) {
     params.tiltDeg = clampTilt(dragStartTilt + dx * TILT_DRAG_SENS)
+    const colorSteps = Math.trunc(-dy / COLOR_DRAG_STEP_PX)
+    const nextMode = dragStartColorMode + colorSteps
+    const n = COLOR_MODE_LABELS.length
+    const next = ((nextMode % n) + n) % n
+    if (next !== colorMode) {
+      colorMode = next
+      viewModeBtn.textContent = `view ${COLOR_MODE_LABELS[colorMode]}`
+    }
   }
 })
 
@@ -409,6 +553,7 @@ canvas.addEventListener('dblclick', (e) => {
 
 const endPointer = (e: PointerEvent) => {
   if (!pointers.has(e.pointerId)) return
+  clearLongPressTimer()
   pointers.delete(e.pointerId)
   if (canvas.hasPointerCapture(e.pointerId)) {
     canvas.releasePointerCapture(e.pointerId)
@@ -434,6 +579,7 @@ const endPointer = (e: PointerEvent) => {
     downX = remaining.x
     downY = remaining.y
     dragStartTilt = params.tiltDeg
+    dragStartColorMode = colorMode
     canvas.style.cursor = 'grab'
     return
   }
@@ -449,6 +595,7 @@ canvas.addEventListener(
   (e) => {
     if (e.touches.length < 2) return
     // Touch events carry both fingers even when the second pointer never arrives.
+    clearLongPressTimer()
     e.preventDefault()
     startPinch(touchSpan(e.touches), 'touch')
   },
@@ -486,6 +633,7 @@ canvas.addEventListener(
         downX = e.touches[0].clientX
         downY = e.touches[0].clientY
         dragStartTilt = params.tiltDeg
+        dragStartColorMode = colorMode
       }
       return
     }
@@ -509,23 +657,17 @@ canvas.addEventListener('contextmenu', (e) => e.preventDefault())
 canvas.style.cursor = 'grab'
 canvas.style.touchAction = 'none'
 
-let monitorVisible = false
-let bwOverlay = false
-
 window.addEventListener('keydown', (e) => {
   if (e.key === '0' || e.key === 'r' || e.key === 'R') {
     levelCamera()
     return
   }
   if (e.key === 'i' || e.key === 'I') {
-    monitorVisible = !monitorVisible
-    hud.classList.toggle('visible', monitorVisible)
-    if (monitorVisible) updateMonitor()
+    toggleMonitorPanel()
     return
   }
   if (e.key === 'c' || e.key === 'C') {
-    bwOverlay = !bwOverlay
-    if (monitorVisible) updateMonitor()
+    cycleColorMode(1)
     return
   }
   switch (e.key) {
@@ -556,13 +698,18 @@ function updateMonitor() {
   const focal = zoomToFocalMm(params.zoom)
   const tilt =
     params.tiltDeg === 0 ? '0.00' : params.tiltDeg.toFixed(2)
-  hud.textContent = [
+  const beams = starBeamsEstimate(params.tiltDeg)
+  const beamLine =
+    beams > 0 ? `\nbeams ~${beams}` : ''
+  monitorStats.textContent = [
     `focal ${focal.toFixed(1)} mm`,
     `tilt ${tilt}°`,
     `pan ${params.lookAt[0].toFixed(4)}, ${params.lookAt[1].toFixed(4)}`,
-    `view ${bwOverlay ? 'bw overlay' : 'color'}`,
-  ].join('\n')
+  ].join('\n') + beamLine
+  viewModeBtn.textContent = `view ${COLOR_MODE_LABELS[colorMode]}`
 }
+
+updateMonitor()
 
 function draw() {
   const writeIdx = 1 - readIdx
@@ -572,8 +719,10 @@ function draw() {
   hueShift = (hueShift + params.hueRate) % 1
   const t = (performance.now() - start) * 0.001
 
-  const tiltRad = (params.tiltDeg * Math.PI) / 180
-  const rgbSplitAmt = Math.min(1, Math.abs(params.tiltDeg) / 8)
+  const tiltDeg =
+    Math.abs(params.tiltDeg) <= TILT_SNAP_DEG ? 0 : params.tiltDeg
+  const tiltRad = (tiltDeg * Math.PI) / 180
+  const rgbSplitAmt = tiltRad === 0 ? 0 : Math.min(1, Math.abs(tiltDeg) / 8)
 
   gl.bindFramebuffer(gl.FRAMEBUFFER, write.fbo)
   gl.viewport(0, 0, write.w, write.h)
@@ -590,6 +739,7 @@ function draw() {
   gl.uniform1f(uFeedback.hueShift, hueShift)
   gl.uniform1f(uFeedback.rgbSplit, params.rgbSplit)
   gl.uniform1f(uFeedback.rgbSplitAmt, rgbSplitAmt)
+  gl.uniform1f(uFeedback.phosphorSplit, params.phosphorSplit)
   gl.uniform1f(uFeedback.noise, frame < 200 ? params.noise : params.noise * 0.25)
   gl.uniform1f(uFeedback.gain, params.gain)
   gl.uniform1f(uFeedback.time, t)
@@ -602,7 +752,7 @@ function draw() {
   gl.activeTexture(gl.TEXTURE0)
   gl.bindTexture(gl.TEXTURE_2D, write.tex)
   gl.uniform1i(uBlit.tex, 0)
-  gl.uniform1f(uBlit.bwOverlay, bwOverlay ? 1 : 0)
+  gl.uniform1f(uBlit.colorMode, colorMode)
   gl.uniform1f(uBlit.destAspect, width / height)
   gl.drawArrays(gl.TRIANGLES, 0, 3)
 

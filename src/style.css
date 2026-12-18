@@ -33,10 +33,53 @@ body {
   color: rgba(255, 255, 255, 0.88);
   pointer-events: none;
   user-select: none;
-  white-space: pre;
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95);
 }
 
 #monitor.visible {
   display: block;
+  pointer-events: auto;
+}
+
+#monitor-stats {
+  margin: 0;
+  font: inherit;
+  color: inherit;
+  white-space: pre;
+}
+
+#view-mode {
+  display: block;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  text-shadow: inherit;
+}
+
+#view-mode:hover {
+  color: #fff;
+}
+
+#monitor-keys {
+  margin: 6px 0 0;
+  font: inherit;
+  color: rgba(255, 255, 255, 0.62);
+}
+
+.monitor-link {
+  display: block;
+  margin-top: 8px;
+  color: rgba(180, 220, 255, 0.95);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  pointer-events: auto;
+}
+
+.monitor-link:hover {
+  color: #fff;
 }

@@ -10,6 +10,7 @@ uniform float uContrast;
 uniform float uHueShift;
 uniform float uRgbSplit;
 uniform float uRgbSplitAmt;
+uniform float uPhosphorSplit;
 uniform float uNoise;
 uniform float uGain;
 uniform float uTime;
@@ -56,10 +57,11 @@ float hash(vec2 p) {
 
 vec3 sampleChromatic(vec2 baseUv) {
   vec2 dir = normalize(baseUv - 0.5 - uLookAt + 1.0e-5);
-  float split = uRgbSplit * uRgbSplitAmt;
-  float r = texture(uPrev, baseUv + dir * split).r;
+  float camSplit = uRgbSplit * uRgbSplitAmt;
+  vec2 ph = vec2(uPhosphorSplit, 0.0);
+  float r = texture(uPrev, baseUv + dir * camSplit + ph).r;
   float g = texture(uPrev, baseUv).g;
-  float b = texture(uPrev, baseUv - dir * split).b;
+  float b = texture(uPrev, baseUv - dir * camSplit - ph).b;
   return vec3(r, g, b);
 }
 
@@ -73,12 +75,18 @@ void main() {
   vec3 incoming = vec3(0.0);
   if (inside) {
     incoming = applyContrastHue(sampleChromatic(srcUv));
-    incoming = mix(incoming, prev, 0.08);
+    // Smear along the same warp path; mixing at vUv added false rotation at tilt 0.
+    vec3 smear = texture(uPrev, srcUv).rgb;
+    incoming = mix(incoming, smear, 0.08);
   }
 
   float prevLuma = dot(prev, vec3(0.333));
   float dim = 1.0 - clamp(prevLuma, 0.0, 1.0);
-  float n = hash(vUv * 1920.0) * uNoise * (1.0 + dim * 2.5);
+  vec2 nUv = vUv * 1920.0;
+  vec3 n =
+    vec3(hash(nUv), hash(nUv + 19.17), hash(nUv + 53.91)) *
+    uNoise *
+    (1.0 + dim * 2.5);
   vec3 col = persisted + incoming * uGain + n;
   float luma = dot(col, vec3(0.299, 0.587, 0.114));
   col /= 1.0 + max(0.0, luma - 0.62) * 5.0;
