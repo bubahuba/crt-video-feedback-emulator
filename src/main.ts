@@ -264,13 +264,25 @@ hud.appendChild(soundRow)
 
 let soundPendingPlay = false
 
+function isEmbeddedInIframe() {
+  try {
+    return window.self !== window.top
+  } catch {
+    return true
+  }
+}
+
+function defaultSoundOn() {
+  return !isEmbeddedInIframe()
+}
+
 function loadSoundOn() {
   try {
     const saved = localStorage.getItem(SOUND_STORAGE_KEY)
-    if (saved === null) return true
+    if (saved === null) return defaultSoundOn()
     return saved === '1'
   } catch {
-    return true
+    return defaultSoundOn()
   }
 }
 
