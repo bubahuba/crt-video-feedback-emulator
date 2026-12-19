@@ -64,6 +64,7 @@ export default defineConfig({
         'icon-512.png',
         'og-image.jpg',
         'CRT_Video_Feedback.fs',
+        'CRT_Video_Feedback_Metal.fs',
       ],
       manifest: {
         name: 'CRT video feedback emulator',

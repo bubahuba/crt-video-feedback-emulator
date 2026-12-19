@@ -405,12 +405,24 @@ window.addEventListener('pointerdown', attemptStreamPlayFromUserGesture, soundGe
 window.addEventListener('click', attemptStreamPlayFromUserGesture, soundGestureUnlockOpts)
 window.addEventListener('keydown', attemptStreamPlayFromUserGesture, soundGestureUnlockOpts)
 
-const shaderDownload = document.createElement('a')
+const shaderDownload = document.createElement('p')
 shaderDownload.id = 'shader-download'
-shaderDownload.href = `${import.meta.env.BASE_URL}CRT_Video_Feedback.fs`
-shaderDownload.download = 'CRT_Video_Feedback.fs'
-shaderDownload.textContent = 'Download ISF Shader'
-shaderDownload.className = 'monitor-link'
+shaderDownload.append('Download shader ')
+
+function shaderDownloadLink(label: string, file: string) {
+  const link = document.createElement('a')
+  link.href = `${import.meta.env.BASE_URL}${file}`
+  link.download = file
+  link.textContent = label
+  link.addEventListener('pointerdown', (e) => e.stopPropagation())
+  return link
+}
+
+shaderDownload.append(
+  shaderDownloadLink('GLSL', 'CRT_Video_Feedback.fs'),
+  ' / ',
+  shaderDownloadLink('Metal', 'CRT_Video_Feedback_Metal.fs'),
+)
 hud.appendChild(shaderDownload)
 
 const creditLink = document.createElement('a')

@@ -136,6 +136,23 @@ body {
   transform: translateX(16px);
 }
 
+#shader-download {
+  margin: 8px 0 0;
+  font: inherit;
+  color: inherit;
+  pointer-events: auto;
+}
+
+#shader-download a {
+  color: rgba(180, 220, 255, 0.95);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+#shader-download a:hover {
+  color: #fff;
+}
+
 .monitor-link {
   display: block;
   margin-top: 8px;
