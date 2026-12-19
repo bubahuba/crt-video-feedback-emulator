@@ -4,6 +4,18 @@ import feedbackFrag from './feedback.frag?raw'
 import blitFrag from './blit.frag?raw'
 import seedFrag from './seed.frag?raw'
 
+// Manifest fetches are CORS requests, which file:// cannot make. Attach it only
+// for the hosted app; the service worker register script no-ops without a secure context.
+if (
+  (location.protocol === 'http:' || location.protocol === 'https:') &&
+  !document.querySelector('link[rel="manifest"]')
+) {
+  const manifest = document.createElement('link')
+  manifest.rel = 'manifest'
+  manifest.href = `${import.meta.env.BASE_URL}manifest.webmanifest`
+  document.head.appendChild(manifest)
+}
+
 const ZOOM_MIN = 0.5
 const ZOOM_MAX = 2
 const TILT_MIN = -180
@@ -395,7 +407,7 @@ window.addEventListener('keydown', attemptStreamPlayFromUserGesture, soundGestur
 
 const shaderDownload = document.createElement('a')
 shaderDownload.id = 'shader-download'
-shaderDownload.href = '/CRT_Video_Feedback.fs'
+shaderDownload.href = `${import.meta.env.BASE_URL}CRT_Video_Feedback.fs`
 shaderDownload.download = 'CRT_Video_Feedback.fs'
 shaderDownload.textContent = 'Download ISF Shader'
 shaderDownload.className = 'monitor-link'

@@ -1,166 +1,106 @@
 /*{
-	"DESCRIPTION": "Analog CRT video feedback. A square monitor is re-photographed by a virtual camera (zoom, tilt, pan), then cover-cropped to the frame. Tilt 0 is square to the screen (axis-aligned loops); non-zero tilt rotates each pass and builds star beams (e.g. 90°→~4, 26°→~7). Phosphor grille seed/split gives color at 0° tilt. Color Mode (pass 3) is display-only: full, RGB selective, and inverted variants with black preserved. Clear reseeds RGB phosphor grain.",
-	"CREDIT": "CRT video feedback emulator by Peter Huba <hire@huba.sk>",
-	"ISFVSN": "2.0",
-	"CATEGORIES": [
-		"Generator",
-		"Video Delay"
-	],
-	"INPUTS": [
-		{
-			"NAME": "inputImage",
-			"TYPE": "image",
-			"LABEL": "Input"
-		},
-		{
-			"NAME": "zoom",
-			"TYPE": "float",
-			"MIN": 0.5,
-			"MAX": 2.0,
-			"DEFAULT": 0.991892,
-			"LABEL": "Zoom"
-		},
-		{
-			"NAME": "tilt",
-			"TYPE": "float",
-			"MIN": -180.0,
-			"MAX": 180.0,
-			"DEFAULT": -26.07,
-			"LABEL": "Tilt"
-		},
-		{
-			"NAME": "panX",
-			"TYPE": "float",
-			"MIN": -0.5,
-			"MAX": 0.5,
-			"DEFAULT": 0.0,
-			"LABEL": "Pan X"
-		},
-		{
-			"NAME": "panY",
-			"TYPE": "float",
-			"MIN": -0.5,
-			"MAX": 0.5,
-			"DEFAULT": 0.0,
-			"LABEL": "Pan Y"
-		},
-		{
-			"NAME": "decay",
-			"TYPE": "float",
-			"MIN": 0.0,
-			"MAX": 1.0,
-			"DEFAULT": 0.9,
-			"LABEL": "Decay"
-		},
-		{
-			"NAME": "contrast",
-			"TYPE": "float",
-			"MIN": 0.0,
-			"MAX": 3.0,
-			"DEFAULT": 1.32,
-			"LABEL": "Contrast"
-		},
-		{
-			"NAME": "hueSpeed",
-			"TYPE": "float",
-			"MIN": 0.0,
-			"MAX": 1.0,
-			"DEFAULT": 0.108,
-			"LABEL": "Hue Speed"
-		},
-		{
-			"NAME": "rgbSplit",
-			"TYPE": "float",
-			"MIN": 0.0,
-			"MAX": 0.03,
-			"DEFAULT": 0.004,
-			"LABEL": "RGB Split (camera)"
-		},
-		{
-			"NAME": "phosphorSplit",
-			"TYPE": "float",
-			"MIN": 0.0,
-			"MAX": 0.01,
-			"DEFAULT": 0.00095,
-			"LABEL": "Phosphor Split"
-		},
-		{
-			"NAME": "noiseLevel",
-			"TYPE": "float",
-			"MIN": 0.0,
-			"MAX": 0.15,
-			"DEFAULT": 0.028,
-			"LABEL": "Noise"
-		},
-		{
-			"NAME": "gain",
-			"TYPE": "float",
-			"MIN": 0.0,
-			"MAX": 1.5,
-			"DEFAULT": 0.33,
-			"LABEL": "Gain"
-		},
-		{
-			"NAME": "inputGain",
-			"TYPE": "float",
-			"MIN": 0.0,
-			"MAX": 1.5,
-			"DEFAULT": 0.0,
-			"LABEL": "Input Gain"
-		},
-		{
-			"NAME": "colorMode",
-			"TYPE": "long",
-			"VALUES": [
-				0,
-				1,
-				2,
-				3,
-				4,
-				5,
-				6,
-				7
-			],
-			"LABELS": [
-				"Full",
-				"Red",
-				"Green",
-				"Blue",
-				"Inv Full",
-				"Inv Red",
-				"Inv Green",
-				"Inv Blue"
-			],
-			"DEFAULT": 4,
-			"LABEL": "Color Mode"
-		},
-		{
-			"NAME": "clearBuffer",
-			"TYPE": "event",
-			"LABEL": "Clear"
-		}
-	],
-	"PASSES": [
-		{
-			"TARGET": "loopState",
-			"PERSISTENT": true,
-			"FLOAT": true,
-			"WIDTH": "1.0",
-			"HEIGHT": "1.0"
-		},
-		{
-			"TARGET": "feedbackBuffer",
-			"PERSISTENT": true,
-			"FLOAT": true
-		},
-		{}
-	]
-}*/
+    "CATEGORIES": [
+        "Generator",
+        "Video Delay"
+    ],
+    "CREDIT": "CRT video feedback emulator by Peter Huba <hire@huba.sk>",
+    "DESCRIPTION": "Analog CRT video feedback. A square monitor is re-photographed by a virtual camera (zoom, tilt, pan), then cover-cropped to the frame. Tilt 0 is square to the screen (axis-aligned loops); non-zero tilt rotates each pass and builds star beams (e.g. 90°→~4, 26°→~7). Phosphor grille seed/split gives color at 0° tilt. Color Mode (pass 3) is display-only: full, RGB selective, and inverted variants with black preserved. Clear reseeds RGB phosphor grain.",
+    "INPUTS": [
+        {
+            "DEFAULT": 0.991892,
+            "LABEL": "Zoom",
+            "MAX": 2,
+            "MIN": 0.5,
+            "NAME": "zoom",
+            "TYPE": "float"
+        },
+        {
+            "DEFAULT": -26.07,
+            "LABEL": "Tilt",
+            "MAX": 180,
+            "MIN": 0,
+            "NAME": "tilt",
+            "TYPE": "float"
+        },
+        {
+            "DEFAULT": 0,
+            "LABEL": "Pan X",
+            "MAX": 0.5,
+            "MIN": -0.5,
+            "NAME": "panX",
+            "TYPE": "float"
+        },
+        {
+            "DEFAULT": 0,
+            "LABEL": "Pan Y",
+            "MAX": 0.5,
+            "MIN": -0.5,
+            "NAME": "panY",
+            "TYPE": "float"
+        },
+        {
+            "DEFAULT": 0,
+            "LABEL": "Color Mode",
+            "LABELS": [
+                "Full",
+                "Red",
+                "Green",
+                "Blue",
+                "Inv Full",
+                "Inv Red",
+                "Inv Green",
+                "Inv Blue"
+            ],
+            "NAME": "colorMode",
+            "TYPE": "long",
+            "VALUES": [
+                0,
+                1,
+                2,
+                3,
+                4,
+                5,
+                6,
+                7
+            ]
+        },
+        {
+            "LABEL": "Clear",
+            "NAME": "clearBuffer",
+            "TYPE": "event"
+        }
+    ],
+    "ISFVSN": "2",
+    "PASSES": [
+        {
+            "FLOAT": true,
+            "HEIGHT": "1.0",
+            "PERSISTENT": true,
+            "TARGET": "loopState",
+            "WIDTH": "1.0"
+        },
+        {
+            "FLOAT": true,
+            "PERSISTENT": true,
+            "TARGET": "feedbackBuffer"
+        },
+        {
+        }
+    ]
+}
+*/
 
 const float kSmear = 0.08;
 const float kBlackFloor = 0.01;
 const float kKnee = 0.62;
 const float kKneeGain = 5.0;
+const float kDecay = 0.9;
+const float kContrast = 1.32;
+const float kHueSpeed = 0.108;
+const float kRgbSplit = 0.004;
+const float kPhosphorSplit = 0.00095;
+const float kNoise = 0.028;
+const float kGain = 0.33;
 
 float minSide() {
 	return min(RENDERSIZE.x, RENDERSIZE.y);
@@ -190,15 +130,6 @@ vec2 screenToSquare(vec2 uv, float aspect) {
 		uv.x = (uv.x - 0.5) * aspect + 0.5;
 	}
 	return uv;
-}
-
-vec2 squareToScreen(vec2 suv, float aspect) {
-	if (aspect > 1.0) {
-		suv.y = (suv.y - 0.5) * aspect + 0.5;
-	} else if (aspect < 1.0) {
-		suv.x = (suv.x - 0.5) / aspect + 0.5;
-	}
-	return suv;
 }
 
 bool inside01(vec2 uv) {
@@ -289,7 +220,7 @@ vec3 applyViewColorMode(vec3 col) {
 }
 
 vec3 applyContrastHue(vec3 rgb, float hueShift) {
-	rgb = (rgb - 0.5) * contrast + 0.5;
+	rgb = (rgb - 0.5) * kContrast + 0.5;
 	vec3 hsv = rgb2hsv(clamp(rgb, 0.0, 1.0));
 	hsv.x = fract(hsv.x + hueShift);
 	return hsv2rgb(hsv);
@@ -316,8 +247,8 @@ vec3 sampleSquare(vec2 suv) {
 // Camera RGB split (tilt) + aperture-grille phosphor offset (always on at 0 tilt).
 vec3 sampleChromatic(vec2 suv) {
 	vec2 dir = normalize(suv - 0.5 - vec2(panX, panY) + vec2(0.00001));
-	float camSplit = rgbSplit * min(abs(tilt) / 8.0, 1.0);
-	vec2 ph = vec2(phosphorSplit, 0.0);
+	float camSplit = kRgbSplit * min(abs(tilt) / 8.0, 1.0);
+	vec2 ph = vec2(kPhosphorSplit, 0.0);
 	float r = sampleSquare(suv + dir * camSplit + ph).r;
 	float g = sampleSquare(suv).g;
 	float b = sampleSquare(suv - dir * camSplit - ph).b;
@@ -332,7 +263,7 @@ void main() {
 			gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
 		} else {
 			float dt = clamp(TIMEDELTA, 0.0, 0.05);
-			float hue = fract(s.r + hueSpeed * dt);
+			float hue = fract(s.r + kHueSpeed * dt);
 			float frames = min(s.g + 1.0, 200.0);
 			gl_FragColor = vec4(hue, frames, 0.0, 1.0);
 		}
@@ -350,7 +281,7 @@ void main() {
 				float frames = state.g;
 
 				vec3 prev = IMG_NORM_PIXEL(feedbackBuffer, isf_FragNormCoord).rgb;
-				vec3 persisted = prev * decay;
+				vec3 persisted = prev * kDecay;
 
 				vec2 srcUv = warpUv(suv);
 				vec3 incoming = vec3(0.0);
@@ -365,15 +296,9 @@ void main() {
 				float noiseScale = (frames < 200.0) ? 1.0 : 0.25;
 				vec2 nPx = gl_FragCoord.xy;
 				vec3 n = vec3(hash(nPx), hash(nPx + 19.17), hash(nPx + 53.91)) *
-					noiseLevel * noiseScale * (1.0 + dim * 2.5);
+					kNoise * noiseScale * (1.0 + dim * 2.5);
 
-				vec3 col = persisted + incoming * gain + n;
-				if (inside01(srcUv) && inputGain > 0.0) {
-					vec2 inUv = squareToScreen(srcUv, destAspect());
-					if (inside01(inUv)) {
-						col += IMG_NORM_PIXEL(inputImage, inUv).rgb * inputGain;
-					}
-				}
+				vec3 col = persisted + incoming * kGain + n;
 
 				float luma = dot(col, vec3(0.299, 0.587, 0.114));
 				col /= 1.0 + max(0.0, luma - kKnee) * kKneeGain;
