@@ -16,6 +16,51 @@ if (
   document.head.appendChild(manifest)
 }
 
+/** Chrome desktop PWAs ignore manifest `fullscreen` and use a titled window. */
+function isInstalledPwa(): boolean {
+  const modes = [
+    'fullscreen',
+    'standalone',
+    'minimal-ui',
+    'window-controls-overlay',
+  ] as const
+  if (modes.some((m) => matchMedia(`(display-mode: ${m})`).matches)) return true
+  return (
+    (navigator as Navigator & { standalone?: boolean }).standalone === true
+  )
+}
+
+async function requestAppFullscreen(): Promise<boolean> {
+  if (!document.fullscreenEnabled || document.fullscreenElement) {
+    return document.fullscreenElement != null
+  }
+  try {
+    await document.documentElement.requestFullscreen({ navigationUI: 'hide' })
+    return true
+  } catch {
+    return false
+  }
+}
+
+function setupInstalledPwaFullscreen() {
+  if (!isInstalledPwa()) return
+
+  void requestAppFullscreen()
+
+  const gestureOpts = { capture: true, passive: true } as const
+  const onGesture = () => {
+    void requestAppFullscreen().then((ok) => {
+      if (ok) teardown()
+    })
+  }
+  const teardown = () => {
+    window.removeEventListener('pointerdown', onGesture, gestureOpts)
+    window.removeEventListener('keydown', onGesture, gestureOpts)
+  }
+  window.addEventListener('pointerdown', onGesture, gestureOpts)
+  window.addEventListener('keydown', onGesture, gestureOpts)
+}
+
 const ZOOM_MIN = 0.5
 const ZOOM_MAX = 2
 const TILT_MIN = -180
@@ -394,8 +439,12 @@ soundToggle.addEventListener('click', () => {
 })
 
 applyInitialSoundState()
+setupInstalledPwaFullscreen()
 
-window.addEventListener('load', tryAutoplaySoundIfEnabled)
+window.addEventListener('load', () => {
+  tryAutoplaySoundIfEnabled()
+  if (isInstalledPwa()) void requestAppFullscreen()
+})
 window.addEventListener('pageshow', (e) => {
   if (e.persisted) tryAutoplaySoundIfEnabled()
 })
