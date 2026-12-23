@@ -12,6 +12,8 @@ dist
 dev-dist
 dist-ssr
 *.local
+shadertoy
+installation_sim
 
 # Editor directories and files
 .vscode/*

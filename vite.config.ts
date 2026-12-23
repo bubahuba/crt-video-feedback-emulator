@@ -73,7 +73,7 @@ export default defineConfig({
           'Analog CRT video feedback loop — zoom, tilt, pan, and view color modes.',
         theme_color: '#000000',
         background_color: '#000000',
-        display: 'standalone',
+        display: 'fullscreen',
         orientation: 'any',
         scope: '/',
         start_url: '/',
