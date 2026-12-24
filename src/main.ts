@@ -309,7 +309,7 @@ hud.appendChild(viewModeBtn)
 const monitorKeys = document.createElement('p')
 monitorKeys.id = 'monitor-keys'
 monitorKeys.textContent =
-  'C color · I panel · drag ↔ tilt ↕ color · live VJ: shift←→ low shift↑↓ mid shift[] hi'
+  'C color · I or ℹ panel · drag ↔ tilt ↕ color · live VJ: shift←→ low shift↑↓ mid shift[] hi'
 hud.appendChild(monitorKeys)
 
 const SOUND_STORAGE_KEY = 'crt-sound-on'
@@ -1385,14 +1385,36 @@ viewModeBtn.addEventListener('click', (e) => {
   cycleColorMode(1)
 })
 
+const monitorToggle = document.createElement('button')
+monitorToggle.id = 'monitor-toggle'
+monitorToggle.type = 'button'
+monitorToggle.setAttribute('aria-label', 'Show or hide info panel')
+monitorToggle.title = 'Info panel (I)'
+monitorToggle.textContent = 'ℹ'
+
 let monitorVisible = true
 hud.classList.add('visible')
+
+function syncMonitorToggleUi() {
+  monitorToggle.setAttribute('aria-pressed', monitorVisible ? 'true' : 'false')
+  monitorToggle.classList.toggle('active', monitorVisible)
+}
 
 function toggleMonitorPanel() {
   monitorVisible = !monitorVisible
   hud.classList.toggle('visible', monitorVisible)
+  syncMonitorToggleUi()
   if (monitorVisible) updateMonitor()
 }
+
+monitorToggle.addEventListener('click', (e) => {
+  e.preventDefault()
+  e.stopPropagation()
+  toggleMonitorPanel()
+})
+monitorToggle.addEventListener('pointerdown', (e) => e.stopPropagation())
+document.body.appendChild(monitorToggle)
+syncMonitorToggleUi()
 
 const glContext = canvas.getContext('webgl2', { alpha: false, antialias: false })
 if (!glContext) throw new Error('WebGL2 is required')
