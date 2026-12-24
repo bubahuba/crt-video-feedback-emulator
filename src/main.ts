@@ -341,6 +341,8 @@ const VJ_STEER_MIN_RADIUS_RATIO = 0.42
 /** Extra heading responsiveness on top of target angle. */
 const VJ_STEER_ANGLE_GAIN = 2.1
 const VJ_STEER_RAW_MIX = 0.62
+/** Max degrees added on beat peaks; eases in/out between onsets (not live bass tracking). */
+const VJ_TILT_BEAT_SPAN_DEG = 16
 const VJ_BEATS_PER_BAR = 4
 const VJ_BPM_DEFAULT = 128
 const VJ_BPM_MIN = 68
@@ -358,6 +360,7 @@ function createBgAudioElement() {
   el.preload = 'none'
   el.volume = 1
   el.setAttribute('playsinline', '')
+  el.setAttribute('webkit-playsinline', '')
   document.body.appendChild(el)
   return el
 }
@@ -508,7 +511,11 @@ const vjPanOffset: [number, number] = [0, 0]
 let vjPanAngle = 0
 let vjPanPolarR = 0
 let vjPanPolarTheta = 0
+/** Smoothed tilt from beat peaks (added to manual tilt). */
+let vjTiltOffsetDeg = 0
+let vjBeatTiltPulse = 0
 let streamAudioWired = false
+let vjAudioResumeAttemptMs = 0
 
 let vjBpm = VJ_BPM_DEFAULT
 let vjBeatInBar = 0
@@ -595,6 +602,9 @@ function updateVjBeatTracker(nowMs: number, bassRaw: number, bassEnv: number) {
   vjLastBeatOnsetMs = nowMs
   const beatMs = (60000 / vjBpm) * 0.5
   vjBeatRefractoryUntilMs = nowMs + beatMs
+
+  const pulseAmt = Math.min(1, 0.28 + bassEnv * 0.92)
+  vjBeatTiltPulse = Math.max(vjBeatTiltPulse, pulseAmt)
 
   vjBeatInBar = (vjBeatInBar % VJ_BEATS_PER_BAR) + 1
   if (vjBeatInBar === VJ_BEATS_PER_BAR) onVjBarDownbeat()
@@ -804,6 +814,8 @@ function setVjLive(on: boolean) {
     vjPanOffset[1] = 0
     vjPanPolarR = 0
     vjPanPolarTheta = 0
+    vjTiltOffsetDeg = 0
+    vjBeatTiltPulse = 0
     resetVjBeatTracker()
     updateVjToggleUi()
     return
@@ -819,7 +831,16 @@ function setVjLive(on: boolean) {
   vjPanAngle = 0
   vjPanPolarR = 0
   vjPanPolarTheta = 0
+  vjTiltOffsetDeg = 0
+  vjBeatTiltPulse = 0
   updateVjToggleUi()
+}
+
+function feedbackTiltDeg() {
+  const base =
+    Math.abs(params.tiltDeg) <= TILT_SNAP_DEG ? 0 : params.tiltDeg
+  if (!vjLive) return base
+  return clampTilt(base + vjTiltOffsetDeg)
 }
 
 /** Angle from center: three bands placed 120° apart; radius follows their level. */
@@ -917,15 +938,31 @@ function clampVjPanOffset() {
 
 /** Audio layers on user zoom / pan — manual mouse / wheel / keys unchanged. */
 function applyLiveVjMotion(dtSec: number) {
-  if (!vjLive || !streamIsAudible()) {
-    const decay = Math.min(1, dtSec * 12)
+  const decay = Math.min(1, dtSec * 12)
+  const decayTilt = 1 - Math.pow(0.05, dtSec * 60)
+
+  if (!vjLive || !streamFeedsVj()) {
     vjZoomMul += (1 - vjZoomMul) * decay
     vjPanOffset[0] += (0 - vjPanOffset[0]) * decay
     vjPanOffset[1] += (0 - vjPanOffset[1]) * decay
+    vjBeatTiltPulse *= 1 - decay
+    vjTiltOffsetDeg += (0 - vjTiltOffsetDeg) * decayTilt
     return
   }
+
+  if (!audioAnalyser || !audioCtx || !audioFreqBuf) {
+    if (wireStreamAudioAnalyser() && audioCtx) void audioCtx.resume()
+  }
   if (!audioAnalyser || !audioCtx || !audioFreqBuf) return
-  if (audioCtx.state !== 'running') return
+
+  if (audioCtx.state === 'suspended') {
+    const nowMs = performance.now()
+    if (nowMs >= vjAudioResumeAttemptMs) {
+      vjAudioResumeAttemptMs = nowMs + 450
+      void audioCtx.resume()
+    }
+    return
+  }
 
   const raw = readVjBands()
   const frameRate = 1 / Math.max(dtSec, 1 / 240)
@@ -991,6 +1028,15 @@ function applyLiveVjMotion(dtSec: number) {
   clampVjPanOffset()
 
   updateVjBeatTracker(performance.now(), raw.bass, vjBandEnv.bass)
+
+  const pulseRelease = 1 - Math.pow(0.035, dtSec * 60)
+  vjBeatTiltPulse *= pulseRelease
+
+  const beatSign = vjBeatInBar <= 2 ? 1 : -1
+  const targetTilt =
+    beatSign * vjBeatTiltPulse * VJ_TILT_BEAT_SPAN_DEG * VJ_BASS_REACTIVITY
+  const tiltSmooth = 1 - Math.pow(0.07, dtSec * 60)
+  vjTiltOffsetDeg += (targetTilt - vjTiltOffsetDeg) * tiltSmooth
 }
 
 let soundPendingPlay = false
@@ -1015,6 +1061,13 @@ function streamIsAudible() {
     bgAudio.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
     !bgAudio.error
   )
+}
+
+/** Looser than audible — mobile can buffer with HAVE_METADATA while FFT is valid. */
+function streamFeedsVj() {
+  if (bgAudio.error) return false
+  if (bgAudio.paused || bgAudio.ended) return false
+  return bgAudio.readyState >= HTMLMediaElement.HAVE_METADATA
 }
 
 function loadSavedStreamUrl() {
@@ -1198,6 +1251,10 @@ function attachBgAudioListeners() {
     () => {
       soundPendingPlay = false
       updateSoundHint()
+      if (vjLive && soundToggle.checked) {
+        prepareBgAudioForVj()
+        void resumeStreamAudioContext()
+      }
     },
     { signal },
   )
@@ -1312,7 +1369,10 @@ soundToggle.addEventListener('change', () => {
 vjToggle.addEventListener('change', () => {
   const turningOn = vjToggle.checked
   setVjLive(turningOn)
-  if (turningOn) void attemptStreamPlayFromUserGesture()
+  if (turningOn) {
+    prepareBgAudioForVj()
+    void attemptStreamPlayFromUserGesture()
+  }
 })
 soundToggle.addEventListener('click', () => {
   if (soundToggle.checked) void attemptStreamPlayFromUserGesture()
@@ -1946,9 +2006,9 @@ let lastDrawTime = performance.now()
 
 function updateMonitor() {
   const focal = zoomToFocalMm(feedbackZoom())
-  const tilt =
-    params.tiltDeg === 0 ? '0.00' : params.tiltDeg.toFixed(2)
-  const beams = starBeamsEstimate(params.tiltDeg)
+  const tiltVal = feedbackTiltDeg()
+  const tilt = tiltVal === 0 ? '0.00' : tiltVal.toFixed(2)
+  const beams = starBeamsEstimate(tiltVal)
   const beamLine =
     beams > 0 ? `\nbeams ~${beams}` : ''
   const pan = feedbackLookAt()
@@ -1959,12 +2019,13 @@ function updateMonitor() {
   ]
   if (vjLive) {
     let meter: string
-    if (!streamAudioWired) meter = 'tap canvas to wire'
+    if (!streamFeedsVj()) meter = 'start radio'
+    else if (!streamAudioWired) meter = 'tap canvas to wire'
     else if (audioCtx?.state === 'running') {
       meter = `${Math.round(vjBandEnv.bass * 100)}%`
     } else {
       meter =
-        audioCtx?.state === 'suspended' ? 'tap canvas' : (audioCtx?.state ?? 'off')
+        audioCtx?.state === 'suspended' ? 'tap canvas for audio' : (audioCtx?.state ?? 'off')
     }
     lines.push(`vj bass ${meter}`)
     lines.push(`vj bpm ~${Math.round(vjBpm)} · bar beat ${vjBeatInBar}/${VJ_BEATS_PER_BAR}`)
@@ -1989,8 +2050,7 @@ function draw() {
   hueShift = (hueShift + params.hueRate) % 1
   const t = (now - start) * 0.001
 
-  const tiltDeg =
-    Math.abs(params.tiltDeg) <= TILT_SNAP_DEG ? 0 : params.tiltDeg
+  const tiltDeg = feedbackTiltDeg()
   const tiltRad = (tiltDeg * Math.PI) / 180
   const rgbSplitAmt = tiltRad === 0 ? 0 : Math.min(1, Math.abs(tiltDeg) / 8)
 
