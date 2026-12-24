@@ -315,6 +315,7 @@ hud.appendChild(monitorKeys)
 const SOUND_STORAGE_KEY = 'crt-sound-on'
 const STREAM_URL_STORAGE_KEY = 'crt-stream-url'
 const VJ_STORAGE_KEY = 'crt-vj-live-on'
+const DEFAULT_STREAM_URL = 'https://giss.tv:667/dfm_1.mp3'
 
 /** FFT size: power of two; smaller ≈ lower latency, coarser bins. */
 const VJ_FFT_SIZE = 1024
@@ -674,7 +675,6 @@ function swapBgAudioElement(options: { crossOrigin: boolean }) {
 }
 
 function resetBgAudioForPlaybackOnly() {
-  if (!streamAudioWired && bgAudio.crossOrigin !== 'anonymous') return
   swapBgAudioElement({ crossOrigin: false })
   if (soundToggle.checked) attemptStreamPlay()
 }
@@ -720,6 +720,15 @@ async function resumeStreamAudioContext() {
       // gesture / policy
     }
   }
+}
+
+/** Web Audio / CORS — call only from a click, toggle, or key gesture. */
+async function ensureVjAudioFromUserGesture() {
+  if (!vjLive || !soundToggle.checked) return
+  if (!streamAudioWired || bgAudio.crossOrigin !== 'anonymous') {
+    prepareBgAudioForVj()
+  }
+  await resumeStreamAudioContext()
 }
 
 function bandEnergyHz(
@@ -810,8 +819,6 @@ function setVjLive(on: boolean) {
   vjPanAngle = 0
   vjPanPolarR = 0
   vjPanPolarTheta = 0
-  prepareBgAudioForVj()
-  void resumeStreamAudioContext()
   updateVjToggleUi()
 }
 
@@ -917,14 +924,8 @@ function applyLiveVjMotion(dtSec: number) {
     vjPanOffset[1] += (0 - vjPanOffset[1]) * decay
     return
   }
-  if (!audioAnalyser || !audioCtx || !audioFreqBuf) {
-    void resumeStreamAudioContext()
-    return
-  }
-  if (audioCtx.state !== 'running') {
-    void resumeStreamAudioContext()
-    return
-  }
+  if (!audioAnalyser || !audioCtx || !audioFreqBuf) return
+  if (audioCtx.state !== 'running') return
 
   const raw = readVjBands()
   const frameRate = 1 / Math.max(dtSec, 1 / 240)
@@ -1020,9 +1021,11 @@ function loadSavedStreamUrl() {
   try {
     const saved = localStorage.getItem(STREAM_URL_STORAGE_KEY)?.trim()
     if (saved) return saved
-    return localStorage.getItem('crt-stream-custom-url')?.trim() ?? ''
+    const legacy = localStorage.getItem('crt-stream-custom-url')?.trim()
+    if (legacy) return legacy
+    return DEFAULT_STREAM_URL
   } catch {
-    return ''
+    return DEFAULT_STREAM_URL
   }
 }
 
@@ -1164,7 +1167,6 @@ function attemptStreamPlay() {
   if (playPromise === undefined) return
   void playPromise
     .then(() => {
-      if (vjLive) void resumeStreamAudioContext()
       soundPendingPlay = !streamIsAudible()
       updateSoundHint()
     })
@@ -1183,7 +1185,7 @@ function attemptStreamPlay() {
 
 async function attemptStreamPlayFromUserGesture() {
   if (!soundToggle.checked) return
-  if (vjLive) await resumeStreamAudioContext()
+  if (vjLive) await ensureVjAudioFromUserGesture()
   attemptStreamPlay()
 }
 
@@ -1194,7 +1196,6 @@ function attachBgAudioListeners() {
   bgAudio.addEventListener(
     'playing',
     () => {
-      if (vjLive) void resumeStreamAudioContext()
       soundPendingPlay = false
       updateSoundHint()
     },
@@ -1309,13 +1310,9 @@ soundToggle.addEventListener('change', () => {
   setStreamSound(soundToggle.checked)
 })
 vjToggle.addEventListener('change', () => {
-  setVjLive(vjToggle.checked)
-  if (vjToggle.checked) {
-    void (async () => {
-      await resumeStreamAudioContext()
-      await attemptStreamPlayFromUserGesture()
-    })()
-  }
+  const turningOn = vjToggle.checked
+  setVjLive(turningOn)
+  if (turningOn) void attemptStreamPlayFromUserGesture()
 })
 soundToggle.addEventListener('click', () => {
   if (soundToggle.checked) void attemptStreamPlayFromUserGesture()
