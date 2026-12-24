@@ -74,6 +74,20 @@ const TILT_DRAG_SENS = 0.22
 const COLOR_DRAG_STEP_PX = 42
 const LONG_PRESS_MS = 520
 
+/** Scales live-VJ zoom/pan/tilt on top of manual zoom / pan / tilt. */
+const VJ_AUDIO_LAYER_GAIN = 0.3
+const GYRO_TILT_SENS = 0.68
+const GYRO_MAX_OFFSET_DEG = 30
+const GYRO_SMOOTH_POW = 0.14
+/** Bar downbeat nudges manual pan toward audio steer (never teleports). */
+const VJ_BAR_LOOKAT_NUDGE = 0.055
+
+function isMobileMotionDevice() {
+  return (
+    matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0
+  )
+}
+
 /** Auto-recover when the feedback loop decays to black (same as double-click). */
 const BLACK_LOOP_SAMPLE = 14
 const BLACK_LOOP_CHECK_INTERVAL = 10
@@ -188,6 +202,7 @@ function clearFeedbackBuffers() {
 function levelCamera() {
   params.tiltDeg = 0
   params.lookAt = [0, 0]
+  resetGyroBaseline()
   clearFeedbackBuffers()
 }
 
@@ -308,8 +323,9 @@ hud.appendChild(viewModeBtn)
 
 const monitorKeys = document.createElement('p')
 monitorKeys.id = 'monitor-keys'
-monitorKeys.textContent =
-  'C color · I or ℹ panel · drag ↔ tilt ↕ color · live VJ: shift←→ low shift↑↓ mid shift[] hi'
+monitorKeys.textContent = isMobileMotionDevice()
+  ? 'C color · I panel · drag ↔ tilt ↕ color · tilt phone ↔ extra tilt · live VJ: shift bands'
+  : 'C color · I or ℹ panel · drag ↔ tilt ↕ color · live VJ: shift←→ low shift↑↓ mid shift[] hi'
 hud.appendChild(monitorKeys)
 
 const SOUND_STORAGE_KEY = 'crt-sound-on'
@@ -321,9 +337,9 @@ const DEFAULT_STREAM_URL = 'https://giss.tv:667/dfm_1.mp3'
 const VJ_FFT_SIZE = 1024
 /** Higher = calmer FFT (feedback loop reads as the main motion). */
 const VJ_ANALYSER_SMOOTHING = 0.78
-/** Bass zoom — separate, punchier than pan. */
+/** Bass zoom — subtle layer on user zoom. */
 const VJ_BASS_REACTIVITY = 1
-const VJ_BASS_ZOOM_SPAN = 0.44
+const VJ_BASS_ZOOM_SPAN = 0.2
 const VJ_BASS_FLOOR = 0.08
 /** Max VJ pan from center — same span as click-to-pan (±PAN_MAX). */
 const VJ_PAN_OFFSET_MAX = PAN_MAX
@@ -341,8 +357,8 @@ const VJ_STEER_MIN_RADIUS_RATIO = 0.42
 /** Extra heading responsiveness on top of target angle. */
 const VJ_STEER_ANGLE_GAIN = 2.1
 const VJ_STEER_RAW_MIX = 0.62
-/** Max degrees added on beat peaks; eases in/out between onsets (not live bass tracking). */
-const VJ_TILT_BEAT_SPAN_DEG = 16
+/** Desktop only — beat-tilt layer on manual tilt (mobile uses gyro). */
+const VJ_TILT_BEAT_SPAN_DEG = 5.5
 const VJ_BEATS_PER_BAR = 4
 const VJ_BPM_DEFAULT = 128
 const VJ_BPM_MIN = 68
@@ -502,6 +518,9 @@ let vjLive = false
 let audioCtx: AudioContext | null = null
 let audioAnalyser: AnalyserNode | null = null
 let audioFreqBuf: Uint8Array<ArrayBuffer> | null = null
+let audioTapSource: AudioNode | null = null
+/** True when tap uses captureStream — element keeps native speaker output. */
+let audioTapUsesCaptureStream = false
 
 const vjBandEnv = { bass: 0, lowMid: 0, highMid: 0, high: 0 }
 /** Bass multiplier on top of user zoom (1 = no VJ offset). */
@@ -516,6 +535,12 @@ let vjTiltOffsetDeg = 0
 let vjBeatTiltPulse = 0
 let streamAudioWired = false
 let vjAudioResumeAttemptMs = 0
+
+let gyroBaselineGamma: number | null = null
+let gyroTargetTiltOffsetDeg = 0
+let deviceTiltOffsetDeg = 0
+let gyroPermissionGranted = false
+let gyroListenerAttached = false
 
 let vjBpm = VJ_BPM_DEFAULT
 let vjBeatInBar = 0
@@ -546,15 +571,81 @@ function resetVjBeatTracker() {
   vjBeatIntervalMs.length = 0
 }
 
-/** Same target as a screen tap in the sim square (full pan range). */
-function vjPanClickRandomScreen() {
-  params.lookAt[0] = (Math.random() * 2 - 1) * PAN_MAX
-  params.lookAt[1] = (Math.random() * 2 - 1) * PAN_MAX
+function wrapDeg180(deg: number) {
+  let d = deg
+  while (d > 180) d -= 360
+  while (d < -180) d += 360
+  return d
+}
+
+function resetGyroBaseline() {
+  gyroBaselineGamma = null
+  gyroTargetTiltOffsetDeg = 0
+  deviceTiltOffsetDeg = 0
+}
+
+function onDeviceOrientation(e: DeviceOrientationEvent) {
+  if (e.gamma == null) return
+  if (gyroBaselineGamma == null) {
+    gyroBaselineGamma = e.gamma
+    return
+  }
+  const delta = wrapDeg180(e.gamma - gyroBaselineGamma)
+  gyroTargetTiltOffsetDeg = Math.min(
+    GYRO_MAX_OFFSET_DEG,
+    Math.max(-GYRO_MAX_OFFSET_DEG, delta * GYRO_TILT_SENS),
+  )
+}
+
+function attachGyroListener() {
+  if (gyroListenerAttached) return
+  window.addEventListener('deviceorientation', onDeviceOrientation, {
+    passive: true,
+  })
+  gyroListenerAttached = true
+}
+
+async function ensureGyroFromUserGesture() {
+  if (!isMobileMotionDevice()) return
+  const DOE = DeviceOrientationEvent as typeof DeviceOrientationEvent & {
+    requestPermission?: () => Promise<PermissionState>
+  }
+  if (typeof DOE.requestPermission === 'function') {
+    try {
+      gyroPermissionGranted = (await DOE.requestPermission()) === 'granted'
+    } catch {
+      gyroPermissionGranted = false
+    }
+  } else {
+    gyroPermissionGranted = true
+  }
+  if (!gyroPermissionGranted) return
+  attachGyroListener()
+  resetGyroBaseline()
+}
+
+function updateGyroTiltOffset(dtSec: number) {
+  if (!isMobileMotionDevice() || !gyroPermissionGranted) {
+    const decay = 1 - Math.pow(GYRO_SMOOTH_POW, dtSec * 60)
+    deviceTiltOffsetDeg += (0 - deviceTiltOffsetDeg) * decay
+    return
+  }
+  const smooth = 1 - Math.pow(GYRO_SMOOTH_POW, dtSec * 60)
+  deviceTiltOffsetDeg +=
+    (gyroTargetTiltOffsetDeg - deviceTiltOffsetDeg) * smooth
+}
+
+/** Nudge manual pan toward a steer target (keeps user framing). */
+function vjNudgeLookAtToward(tx: number, ty: number, mix = VJ_BAR_LOOKAT_NUDGE) {
+  params.lookAt[0] += (tx - params.lookAt[0]) * mix
+  params.lookAt[1] += (ty - params.lookAt[1]) * mix
   clampPan(params.lookAt)
-  vjPanOffset[0] = 0
-  vjPanOffset[1] = 0
-  vjPanPolarR = 0
-  vjPanPolarTheta = 0
+}
+
+function vjPanClickRandomScreen() {
+  const tx = (Math.random() * 2 - 1) * PAN_MAX
+  const ty = (Math.random() * 2 - 1) * PAN_MAX
+  vjNudgeLookAtToward(tx, ty)
 }
 
 function vjPanClickFromBands() {
@@ -567,14 +658,8 @@ function vjPanClickFromBands() {
     vjPanClickRandomScreen()
     return
   }
-  const jitter = 0.78 + Math.random() * 0.22
-  params.lookAt[0] = pan.x * jitter
-  params.lookAt[1] = pan.y * jitter
-  clampPan(params.lookAt)
-  vjPanOffset[0] = 0
-  vjPanOffset[1] = 0
-  vjPanPolarR = 0
-  vjPanPolarTheta = 0
+  const scale = VJ_AUDIO_LAYER_GAIN * (0.78 + Math.random() * 0.22)
+  vjNudgeLookAtToward(pan.x * scale, pan.y * scale)
 }
 
 function onVjBarDownbeat() {
@@ -603,8 +688,10 @@ function updateVjBeatTracker(nowMs: number, bassRaw: number, bassEnv: number) {
   const beatMs = (60000 / vjBpm) * 0.5
   vjBeatRefractoryUntilMs = nowMs + beatMs
 
-  const pulseAmt = Math.min(1, 0.28 + bassEnv * 0.92)
-  vjBeatTiltPulse = Math.max(vjBeatTiltPulse, pulseAmt)
+  if (!isMobileMotionDevice()) {
+    const pulseAmt = Math.min(1, 0.28 + bassEnv * 0.92)
+    vjBeatTiltPulse = Math.max(vjBeatTiltPulse, pulseAmt)
+  }
 
   vjBeatInBar = (vjBeatInBar % VJ_BEATS_PER_BAR) + 1
   if (vjBeatInBar === VJ_BEATS_PER_BAR) onVjBarDownbeat()
@@ -651,6 +738,7 @@ function nudgeVjChannelAngle(index: 0 | 1 | 2, dir: -1 | 1) {
 
 function teardownVjAudioTap() {
   try {
+    audioTapSource?.disconnect()
     audioAnalyser?.disconnect()
   } catch {
     // already disconnected
@@ -659,7 +747,35 @@ function teardownVjAudioTap() {
   audioCtx = null
   audioAnalyser = null
   audioFreqBuf = null
+  audioTapSource = null
+  audioTapUsesCaptureStream = false
   streamAudioWired = false
+}
+
+function createBrowserAudioContext() {
+  const w = window as Window &
+    typeof globalThis & { webkitAudioContext?: typeof AudioContext }
+  const Ctor = window.AudioContext ?? w.webkitAudioContext
+  return Ctor ? new Ctor() : null
+}
+
+type MediaElementWithCapture = HTMLMediaElement & {
+  captureStream?: () => MediaStream
+  mozCaptureStream?: () => MediaStream
+}
+
+function tryCaptureStreamAudioSource(
+  ctx: AudioContext,
+  el: HTMLAudioElement,
+): AudioNode | null {
+  const cap = el as MediaElementWithCapture
+  const stream = cap.captureStream?.() ?? cap.mozCaptureStream?.()
+  if (!stream || stream.getAudioTracks().length === 0) return null
+  try {
+    return ctx.createMediaStreamSource(stream)
+  } catch {
+    return null
+  }
 }
 
 function currentStreamPlaybackUrl() {
@@ -690,7 +806,7 @@ function resetBgAudioForPlaybackOnly() {
 }
 
 function prepareBgAudioForVj() {
-  if (streamAudioWired && bgAudio.crossOrigin === 'anonymous') return
+  if (bgAudio.crossOrigin === 'anonymous') return
   swapBgAudioElement({ crossOrigin: true })
 }
 
@@ -700,18 +816,39 @@ function prepareBgAudioForVj() {
  */
 function wireStreamAudioAnalyser(): boolean {
   if (!vjLive) return false
-  if (streamAudioWired && audioAnalyser && audioCtx) return true
+  if (streamAudioWired && audioAnalyser && audioCtx && audioTapSource) return true
+  teardownVjAudioTap()
   try {
-    audioCtx = new AudioContext()
-    const src = audioCtx.createMediaElementSource(bgAudio)
+    audioCtx = createBrowserAudioContext()
+    if (!audioCtx) return false
+    const captureSrc = tryCaptureStreamAudioSource(audioCtx, bgAudio)
+    if (captureSrc) {
+      audioTapSource = captureSrc
+      audioTapUsesCaptureStream = true
+    } else {
+      try {
+        audioTapSource = audioCtx.createMediaElementSource(bgAudio)
+      } catch {
+        return false
+      }
+      audioTapUsesCaptureStream = false
+    }
     audioAnalyser = audioCtx.createAnalyser()
     audioAnalyser.fftSize = VJ_FFT_SIZE
     audioAnalyser.smoothingTimeConstant = VJ_ANALYSER_SMOOTHING
-    audioAnalyser.minDecibels = -78
-    audioAnalyser.maxDecibels = -5
+    audioAnalyser.minDecibels = -90
+    audioAnalyser.maxDecibels = -10
     audioFreqBuf = new Uint8Array(audioAnalyser.frequencyBinCount)
-    src.connect(audioCtx.destination)
-    src.connect(audioAnalyser)
+    audioTapSource.connect(audioAnalyser)
+    // iOS Safari often returns zero FFT when analyser is only a parallel tap.
+    if (audioTapUsesCaptureStream) {
+      const silent = audioCtx.createGain()
+      silent.gain.value = 0
+      audioAnalyser.connect(silent)
+      silent.connect(audioCtx.destination)
+    } else {
+      audioAnalyser.connect(audioCtx.destination)
+    }
     streamAudioWired = true
     return true
   } catch {
@@ -735,10 +872,29 @@ async function resumeStreamAudioContext() {
 /** Web Audio / CORS — call only from a click, toggle, or key gesture. */
 async function ensureVjAudioFromUserGesture() {
   if (!vjLive || !soundToggle.checked) return
-  if (!streamAudioWired || bgAudio.crossOrigin !== 'anonymous') {
-    prepareBgAudioForVj()
+  prepareBgAudioForVj()
+  if (bgAudio.networkState === HTMLMediaElement.NETWORK_EMPTY) {
+    bgAudio.load()
   }
-  await resumeStreamAudioContext()
+  // iOS: start playback in the gesture, then attach the tap in the same turn.
+  if (bgAudio.paused || bgAudio.ended) {
+    try {
+      await bgAudio.play()
+      soundPendingPlay = false
+    } catch {
+      soundPendingPlay = true
+      updateSoundHint()
+      return
+    }
+  }
+  if (!wireStreamAudioAnalyser() || !audioCtx) return
+  if (audioCtx.state === 'suspended') {
+    try {
+      await audioCtx.resume()
+    } catch {
+      // gesture / policy
+    }
+  }
 }
 
 function bandEnergyHz(
@@ -839,8 +995,13 @@ function setVjLive(on: boolean) {
 function feedbackTiltDeg() {
   const base =
     Math.abs(params.tiltDeg) <= TILT_SNAP_DEG ? 0 : params.tiltDeg
-  if (!vjLive) return base
-  return clampTilt(base + vjTiltOffsetDeg)
+  let extra = 0
+  if (isMobileMotionDevice() && gyroPermissionGranted) {
+    extra += deviceTiltOffsetDeg
+  } else if (vjLive) {
+    extra += vjTiltOffsetDeg
+  }
+  return clampTilt(base + extra)
 }
 
 /** Angle from center: three bands placed 120° apart; radius follows their level. */
@@ -950,9 +1111,6 @@ function applyLiveVjMotion(dtSec: number) {
     return
   }
 
-  if (!audioAnalyser || !audioCtx || !audioFreqBuf) {
-    if (wireStreamAudioAnalyser() && audioCtx) void audioCtx.resume()
-  }
   if (!audioAnalyser || !audioCtx || !audioFreqBuf) return
 
   if (audioCtx.state === 'suspended') {
@@ -997,7 +1155,7 @@ function applyLiveVjMotion(dtSec: number) {
   )
 
   const bass = Math.max(0, vjBandEnv.bass - VJ_BASS_FLOOR)
-  const span = VJ_BASS_ZOOM_SPAN * VJ_BASS_REACTIVITY
+  const span = VJ_BASS_ZOOM_SPAN * VJ_BASS_REACTIVITY * VJ_AUDIO_LAYER_GAIN
   const targetMul = 1 - span + bass * (2 * span)
   const cappedMul = Math.min(
     ZOOM_MAX / Math.max(ZOOM_MIN, params.zoom),
@@ -1023,20 +1181,27 @@ function applyLiveVjMotion(dtSec: number) {
     (steerMid - steerLow) * 1.35 + (steerHigh - steerMid) * 0.95
   vjPanPolarTheta += spreadSpin * dtSec * 2.4
   vjPanPolarR += (targetR - vjPanPolarR) * radiusSmooth
-  vjPanOffset[0] = Math.cos(vjPanPolarTheta) * vjPanPolarR
-  vjPanOffset[1] = Math.sin(vjPanPolarTheta) * vjPanPolarR
+  const panLayer = vjPanPolarR * VJ_AUDIO_LAYER_GAIN
+  vjPanOffset[0] = Math.cos(vjPanPolarTheta) * panLayer
+  vjPanOffset[1] = Math.sin(vjPanPolarTheta) * panLayer
   clampVjPanOffset()
 
   updateVjBeatTracker(performance.now(), raw.bass, vjBandEnv.bass)
 
-  const pulseRelease = 1 - Math.pow(0.035, dtSec * 60)
-  vjBeatTiltPulse *= pulseRelease
+  if (!isMobileMotionDevice()) {
+    const pulseRelease = 1 - Math.pow(0.035, dtSec * 60)
+    vjBeatTiltPulse *= pulseRelease
 
-  const beatSign = vjBeatInBar <= 2 ? 1 : -1
-  const targetTilt =
-    beatSign * vjBeatTiltPulse * VJ_TILT_BEAT_SPAN_DEG * VJ_BASS_REACTIVITY
-  const tiltSmooth = 1 - Math.pow(0.07, dtSec * 60)
-  vjTiltOffsetDeg += (targetTilt - vjTiltOffsetDeg) * tiltSmooth
+    const beatSign = vjBeatInBar <= 2 ? 1 : -1
+    const targetTilt =
+      beatSign *
+      vjBeatTiltPulse *
+      VJ_TILT_BEAT_SPAN_DEG *
+      VJ_BASS_REACTIVITY *
+      VJ_AUDIO_LAYER_GAIN
+    const tiltSmooth = 1 - Math.pow(0.07, dtSec * 60)
+    vjTiltOffsetDeg += (targetTilt - vjTiltOffsetDeg) * tiltSmooth
+  }
 }
 
 let soundPendingPlay = false
@@ -1237,8 +1402,13 @@ function attemptStreamPlay() {
 }
 
 async function attemptStreamPlayFromUserGesture() {
+  if (isMobileMotionDevice()) void ensureGyroFromUserGesture()
   if (!soundToggle.checked) return
-  if (vjLive) await ensureVjAudioFromUserGesture()
+  if (vjLive) {
+    await ensureVjAudioFromUserGesture()
+    updateSoundHint()
+    return
+  }
   attemptStreamPlay()
 }
 
@@ -1251,8 +1421,7 @@ function attachBgAudioListeners() {
     () => {
       soundPendingPlay = false
       updateSoundHint()
-      if (vjLive && soundToggle.checked) {
-        prepareBgAudioForVj()
+      if (vjLive && soundToggle.checked && !streamAudioWired) {
         void resumeStreamAudioContext()
       }
     },
@@ -2041,6 +2210,7 @@ function draw() {
   const dtSec = Math.min(0.05, (now - lastDrawTime) * 0.001)
   lastDrawTime = now
 
+  updateGyroTiltOffset(dtSec)
   applyLiveVjMotion(dtSec)
 
   const writeIdx = 1 - readIdx
