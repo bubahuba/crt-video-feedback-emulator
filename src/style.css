@@ -88,6 +88,75 @@ body {
   cursor: pointer;
 }
 
+.monitor-sound-toggle.disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+.monitor-sound-custom-row {
+  flex: 1 1 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.monitor-sound-custom {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  cursor: text;
+}
+
+.monitor-sound-custom span {
+  flex-shrink: 0;
+  font-size: inherit;
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.monitor-sound-custom-url {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  margin: 0;
+  padding: 4px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.35);
+  font: inherit;
+  font-size: 12px;
+  color: inherit;
+}
+
+.monitor-sound-custom-url::placeholder {
+  color: rgba(255, 255, 255, 0.45);
+}
+
+.monitor-sound-custom-url:focus {
+  outline: 1px solid rgba(120, 200, 255, 0.65);
+  outline-offset: 1px;
+}
+
+.monitor-sound-custom-apply {
+  flex-shrink: 0;
+  margin: 0;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 4px;
+  background: rgba(120, 200, 255, 0.35);
+  font: inherit;
+  font-size: 12px;
+  color: inherit;
+  cursor: pointer;
+}
+
+.monitor-sound-custom-apply:hover {
+  background: rgba(120, 200, 255, 0.55);
+  color: #fff;
+}
+
 .monitor-sound-hint {
   flex-basis: 100%;
   font-size: 12px;
@@ -134,6 +203,57 @@ body {
 
 #monitor-sound input:checked::before {
   transform: translateX(16px);
+}
+
+#monitor-vj-angles {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-top: 8px;
+  pointer-events: auto;
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 12px;
+}
+
+#monitor-vj-angles.disabled {
+  opacity: 0.42;
+  pointer-events: none;
+}
+
+.vj-angle-channel {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.vj-angle-label {
+  min-width: 4.8em;
+  font: inherit;
+  color: inherit;
+}
+
+.vj-angle-nudge {
+  margin: 0;
+  padding: 0 5px;
+  border: 0;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.14);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.45;
+  color: inherit;
+  cursor: pointer;
+}
+
+.vj-angle-nudge:hover:not(:disabled) {
+  background: rgba(120, 200, 255, 0.35);
+  color: #fff;
+}
+
+.vj-angle-nudge:disabled {
+  cursor: default;
+  opacity: 0.5;
 }
 
 #shader-download {

@@ -74,6 +74,15 @@ const TILT_DRAG_SENS = 0.22
 const COLOR_DRAG_STEP_PX = 42
 const LONG_PRESS_MS = 520
 
+/** Auto-recover when the feedback loop decays to black (same as double-click). */
+const BLACK_LOOP_SAMPLE = 14
+const BLACK_LOOP_CHECK_INTERVAL = 10
+const BLACK_LOOP_BUF_LUM_MAX = 0.11
+const BLACK_LOOP_SCREEN_LUM_MAX = 0.06
+const BLACK_LOOP_STREAK_NEEDED = 2
+const BLACK_LOOP_COOLDOWN_FRAMES = 90
+const BLACK_LOOP_MIN_RUN_FRAME = 90
+
 const params = {
   zoom: 0.991892, // ~60.4 mm focal
   tiltDeg: -26.07,
@@ -182,6 +191,25 @@ function levelCamera() {
   clearFeedbackBuffers()
 }
 
+const blackLoopPixels = new Uint8Array(BLACK_LOOP_SAMPLE * BLACK_LOOP_SAMPLE * 4)
+
+function meanRgbFromBlackLoopPixels(count: number): number {
+  let sum = 0
+  for (let i = 0; i < count; i++) {
+    const o = i * 4
+    const r = blackLoopPixels[o] / 255
+    const g = blackLoopPixels[o + 1] / 255
+    const b = blackLoopPixels[o + 2] / 255
+    sum += 0.2126 * r + 0.7152 * g + 0.0722 * b
+  }
+  return sum / count
+}
+
+let blackLoopCheckTimer = 0
+let blackLoopStreak = 0
+let blackLoopCooldown = 0
+let runFrame = 0
+
 function compileShader(gl: WebGL2RenderingContext, type: number, source: string) {
   const shader = gl.createShader(type)
   if (!shader) throw new Error('createShader failed')
@@ -281,15 +309,52 @@ hud.appendChild(viewModeBtn)
 const monitorKeys = document.createElement('p')
 monitorKeys.id = 'monitor-keys'
 monitorKeys.textContent =
-  'C color · I panel · hold panel · drag ↔ tilt ↕ color'
+  'C color · I panel · drag ↔ tilt ↕ color · live VJ: shift←→ low shift↑↓ mid shift[] hi'
 hud.appendChild(monitorKeys)
 
-const BG_STREAM_URL = 'https://giss.tv:667/dfm_1.mp3'
 const SOUND_STORAGE_KEY = 'crt-sound-on'
+const STREAM_URL_STORAGE_KEY = 'crt-stream-url'
+const VJ_STORAGE_KEY = 'crt-vj-live-on'
+
+/** FFT size: power of two; smaller ≈ lower latency, coarser bins. */
+const VJ_FFT_SIZE = 1024
+/** Higher = calmer FFT (feedback loop reads as the main motion). */
+const VJ_ANALYSER_SMOOTHING = 0.78
+/** Bass zoom — separate, punchier than pan. */
+const VJ_BASS_REACTIVITY = 1
+const VJ_BASS_ZOOM_SPAN = 0.44
+const VJ_BASS_FLOOR = 0.08
+/** Max VJ pan from center — same span as click-to-pan (±PAN_MAX). */
+const VJ_PAN_OFFSET_MAX = PAN_MAX
+const VJ_PAN_BAND_FLOOR = 0.05
+const VJ_LOW_MID_STEER_GAIN = 2.05
+const VJ_HIGH_MID_STEER_GAIN = 2.55
+/** High band steers pan angle strongest. */
+const VJ_HIGH_STEER_GAIN = 5.2
+/** Exaggerate level contrast between bands → clearer pan shifts. */
+const VJ_PAN_BAND_CONTRAST = 1.92
+/** Softmax on band weights → bolder angle swings. */
+const VJ_ANGLE_SHARPNESS = 7.4
+/** Keep visible pan arc while angle chases bands (even when drive is low). */
+const VJ_STEER_MIN_RADIUS_RATIO = 0.42
+/** Extra heading responsiveness on top of target angle. */
+const VJ_STEER_ANGLE_GAIN = 2.1
+const VJ_STEER_RAW_MIX = 0.62
+const VJ_BEATS_PER_BAR = 4
+const VJ_BPM_DEFAULT = 128
+const VJ_BPM_MIN = 68
+const VJ_BPM_MAX = 188
+const VJ_CHANNEL_ANGLE_DEFAULT: [number, number, number] = [
+  0,
+  (2 * Math.PI) / 3,
+  (4 * Math.PI) / 3,
+]
+const VJ_ANGLE_NUDGE_RAD = (6 * Math.PI) / 180
+const VJ_ANGLES_STORAGE_KEY = 'crt-vj-channel-angles'
 
 const bgAudio = document.createElement('audio')
 bgAudio.preload = 'none'
-bgAudio.src = BG_STREAM_URL
+bgAudio.crossOrigin = 'anonymous'
 bgAudio.setAttribute('playsinline', '')
 document.body.appendChild(bgAudio)
 
@@ -308,21 +373,571 @@ soundToggle.type = 'checkbox'
 soundToggle.id = 'monitor-sound-toggle'
 soundToggle.role = 'switch'
 
-const dfmLink = document.createElement('a')
-dfmLink.className = 'monitor-sound-source'
-dfmLink.href = 'https://dfm.nu'
-dfmLink.target = '_blank'
-dfmLink.rel = 'noopener noreferrer'
-dfmLink.textContent = 'DFM.nu'
+const customStreamRow = document.createElement('div')
+customStreamRow.className = 'monitor-sound-custom-row'
+
+const customStreamLabel = document.createElement('label')
+customStreamLabel.className = 'monitor-sound-custom'
+customStreamLabel.title = 'Direct MP3/AAC stream or .pls / .m3u playlist URL'
+
+const customStreamLabelText = document.createElement('span')
+customStreamLabelText.textContent = 'paste stream'
+
+const customStreamInput = document.createElement('input')
+customStreamInput.type = 'text'
+customStreamInput.id = 'monitor-sound-custom-url'
+customStreamInput.className = 'monitor-sound-custom-url'
+customStreamInput.placeholder = 'https://…/stream.mp3 or .pls / .m3u'
+customStreamInput.spellcheck = false
+customStreamInput.autocomplete = 'off'
+
+const customStreamApply = document.createElement('button')
+customStreamApply.type = 'button'
+customStreamApply.className = 'monitor-sound-custom-apply'
+customStreamApply.textContent = 'load'
+
+customStreamLabel.append(customStreamLabelText, customStreamInput)
+customStreamRow.append(customStreamLabel, customStreamApply)
 
 const soundHint = document.createElement('span')
 soundHint.className = 'monitor-sound-hint'
 soundHint.hidden = true
 soundHint.textContent = 'click anywhere to start radio'
 
+const vjToggleLabel = document.createElement('label')
+vjToggleLabel.className = 'monitor-sound-toggle'
+vjToggleLabel.title = 'Audio-reactive pan and zoom (radio stream)'
+
+const vjLabel = document.createElement('span')
+vjLabel.textContent = 'live VJ'
+
+const vjToggle = document.createElement('input')
+vjToggle.type = 'checkbox'
+vjToggle.id = 'monitor-vj-toggle'
+vjToggle.role = 'switch'
+vjToggle.disabled = true
+
+vjToggleLabel.append(vjLabel, vjToggle)
+
 soundToggleLabel.append(soundLabel, soundToggle)
-soundRow.append(soundToggleLabel, dfmLink, soundHint)
+soundRow.append(soundToggleLabel, vjToggleLabel, customStreamRow, soundHint)
 hud.appendChild(soundRow)
+
+const vjAngleRow = document.createElement('div')
+vjAngleRow.id = 'monitor-vj-angles'
+const vjAngleLabels: HTMLSpanElement[] = []
+const vjAngleButtons: HTMLButtonElement[] = []
+
+function updateVjAngleUi() {
+  const names = ['low', 'mid', 'hi'] as const
+  vjAngleLabels.forEach((el, i) => {
+    el.textContent = `${names[i]} ${vjChannelAngleDeg(i as 0 | 1 | 2)}`
+  })
+}
+
+function buildVjAngleRow() {
+  vjAngleRow.replaceChildren()
+  vjAngleLabels.length = 0
+  vjAngleButtons.length = 0
+
+  const channels: { short: string; index: 0 | 1 | 2; title: string }[] = [
+    { short: 'low', index: 0, title: 'Low-mid band direction (from center)' },
+    { short: 'mid', index: 1, title: 'High-mid band direction (from center)' },
+    { short: 'hi', index: 2, title: 'High band direction (from center)' },
+  ]
+
+  for (const ch of channels) {
+    const channel = document.createElement('div')
+    channel.className = 'vj-angle-channel'
+
+    const left = document.createElement('button')
+    left.type = 'button'
+    left.className = 'vj-angle-nudge'
+    left.textContent = '←'
+    left.title = `${ch.title} — rotate left`
+    left.addEventListener('pointerdown', (e) => e.stopPropagation())
+    left.addEventListener('click', (e) => {
+      e.stopPropagation()
+      if (!vjLive) return
+      nudgeVjChannelAngle(ch.index, -1)
+    })
+
+    const label = document.createElement('span')
+    label.className = 'vj-angle-label'
+    vjAngleLabels.push(label)
+
+    const right = document.createElement('button')
+    right.type = 'button'
+    right.className = 'vj-angle-nudge'
+    right.textContent = '→'
+    right.title = `${ch.title} — rotate right`
+    right.addEventListener('pointerdown', (e) => e.stopPropagation())
+    right.addEventListener('click', (e) => {
+      e.stopPropagation()
+      if (!vjLive) return
+      nudgeVjChannelAngle(ch.index, 1)
+    })
+
+    vjAngleButtons.push(left, right)
+    channel.append(left, label, right)
+    vjAngleRow.append(channel)
+  }
+
+  updateVjAngleUi()
+}
+
+hud.appendChild(vjAngleRow)
+
+let vjLive = false
+let audioCtx: AudioContext | null = null
+let audioAnalyser: AnalyserNode | null = null
+let audioFreqBuf: Uint8Array<ArrayBuffer> | null = null
+
+const vjBandEnv = { bass: 0, lowMid: 0, highMid: 0, high: 0 }
+/** Bass multiplier on top of user zoom (1 = no VJ offset). */
+let vjZoomMul = 1
+/** Pan vector from screen center (0,0); angle from mid/high channel mix. */
+const vjPanOffset: [number, number] = [0, 0]
+let vjPanAngle = 0
+let vjPanPolarR = 0
+let vjPanPolarTheta = 0
+let streamAudioWired = false
+
+let vjBpm = VJ_BPM_DEFAULT
+let vjBeatInBar = 0
+let vjPrevBassRaw = 0
+let vjLastBeatOnsetMs = 0
+let vjBeatRefractoryUntilMs = 0
+const vjBeatIntervalMs: number[] = []
+
+function medianBeatIntervalMs(samples: number[]) {
+  if (samples.length === 0) return 60000 / VJ_BPM_DEFAULT
+  const sorted = [...samples].sort((a, b) => a - b)
+  const mid = Math.floor(sorted.length / 2)
+  return sorted.length % 2 === 1
+    ? sorted[mid]
+    : (sorted[mid - 1] + sorted[mid]) / 2
+}
+
+function clampVjBpm(bpm: number) {
+  return Math.min(VJ_BPM_MAX, Math.max(VJ_BPM_MIN, bpm))
+}
+
+function resetVjBeatTracker() {
+  vjBpm = VJ_BPM_DEFAULT
+  vjBeatInBar = 0
+  vjPrevBassRaw = 0
+  vjLastBeatOnsetMs = 0
+  vjBeatRefractoryUntilMs = 0
+  vjBeatIntervalMs.length = 0
+}
+
+/** Same target as a screen tap in the sim square (full pan range). */
+function vjPanClickRandomScreen() {
+  params.lookAt[0] = (Math.random() * 2 - 1) * PAN_MAX
+  params.lookAt[1] = (Math.random() * 2 - 1) * PAN_MAX
+  clampPan(params.lookAt)
+  vjPanOffset[0] = 0
+  vjPanOffset[1] = 0
+  vjPanPolarR = 0
+  vjPanPolarTheta = 0
+}
+
+function vjPanClickFromBands() {
+  const pan = vjCenterPanTarget(
+    vjBandEnv.lowMid,
+    vjBandEnv.highMid,
+    vjBandEnv.high,
+  )
+  if (Math.hypot(pan.x, pan.y) < 0.02) {
+    vjPanClickRandomScreen()
+    return
+  }
+  const jitter = 0.78 + Math.random() * 0.22
+  params.lookAt[0] = pan.x * jitter
+  params.lookAt[1] = pan.y * jitter
+  clampPan(params.lookAt)
+  vjPanOffset[0] = 0
+  vjPanOffset[1] = 0
+  vjPanPolarR = 0
+  vjPanPolarTheta = 0
+}
+
+function onVjBarDownbeat() {
+  if (pointerDown || pinching) return
+  if (Math.random() < 0.4) vjPanClickRandomScreen()
+  else vjPanClickFromBands()
+}
+
+function updateVjBeatTracker(nowMs: number, bassRaw: number, bassEnv: number) {
+  const flux = bassRaw - vjPrevBassRaw
+  vjPrevBassRaw = bassRaw
+  if (nowMs < vjBeatRefractoryUntilMs) return
+
+  const onset = bassEnv > 0.26 && flux > 0.05
+  if (!onset) return
+
+  if (vjLastBeatOnsetMs > 0) {
+    const interval = nowMs - vjLastBeatOnsetMs
+    if (interval > 260 && interval < 1200) {
+      vjBeatIntervalMs.push(interval)
+      if (vjBeatIntervalMs.length > 14) vjBeatIntervalMs.shift()
+      vjBpm = clampVjBpm(60000 / medianBeatIntervalMs(vjBeatIntervalMs))
+    }
+  }
+  vjLastBeatOnsetMs = nowMs
+  const beatMs = (60000 / vjBpm) * 0.5
+  vjBeatRefractoryUntilMs = nowMs + beatMs
+
+  vjBeatInBar = (vjBeatInBar % VJ_BEATS_PER_BAR) + 1
+  if (vjBeatInBar === VJ_BEATS_PER_BAR) onVjBarDownbeat()
+}
+
+function defaultVjChannelAngles(): [number, number, number] {
+  return [...VJ_CHANNEL_ANGLE_DEFAULT]
+}
+
+function loadVjChannelAngles(): [number, number, number] {
+  try {
+    const raw = localStorage.getItem(VJ_ANGLES_STORAGE_KEY)
+    if (!raw) return defaultVjChannelAngles()
+    const parsed = JSON.parse(raw) as unknown
+    if (!Array.isArray(parsed) || parsed.length !== 3) return defaultVjChannelAngles()
+    const angles = parsed.map((n) => Number(n))
+    if (!angles.every((n) => Number.isFinite(n))) return defaultVjChannelAngles()
+    return [angles[0], angles[1], angles[2]]
+  } catch {
+    return defaultVjChannelAngles()
+  }
+}
+
+let vjChannelAngles: [number, number, number] = loadVjChannelAngles()
+
+function saveVjChannelAngles() {
+  try {
+    localStorage.setItem(VJ_ANGLES_STORAGE_KEY, JSON.stringify(vjChannelAngles))
+  } catch {
+    // private browsing
+  }
+}
+
+function vjChannelAngleDeg(index: 0 | 1 | 2) {
+  const deg = (vjChannelAngles[index] * 180) / Math.PI
+  return `${Math.round(deg)}°`
+}
+
+function nudgeVjChannelAngle(index: 0 | 1 | 2, dir: -1 | 1) {
+  vjChannelAngles[index] += dir * VJ_ANGLE_NUDGE_RAD
+  saveVjChannelAngles()
+  updateVjAngleUi()
+}
+
+/**
+ * One-time Web Audio tap: element → speakers + analyser (FFT needs this path).
+ * Must resume AudioContext from a user gesture while sound is on.
+ */
+function wireStreamAudioAnalyser(): boolean {
+  if (streamAudioWired && audioAnalyser && audioCtx) return true
+  try {
+    audioCtx = new AudioContext()
+    const src = audioCtx.createMediaElementSource(bgAudio)
+    audioAnalyser = audioCtx.createAnalyser()
+    audioAnalyser.fftSize = VJ_FFT_SIZE
+    audioAnalyser.smoothingTimeConstant = VJ_ANALYSER_SMOOTHING
+    audioAnalyser.minDecibels = -78
+    audioAnalyser.maxDecibels = -5
+    audioFreqBuf = new Uint8Array(audioAnalyser.frequencyBinCount)
+    src.connect(audioCtx.destination)
+    src.connect(audioAnalyser)
+    streamAudioWired = true
+    return true
+  } catch {
+    audioCtx = null
+    audioAnalyser = null
+    audioFreqBuf = null
+    streamAudioWired = false
+    return false
+  }
+}
+
+async function resumeStreamAudioContext() {
+  if (!soundToggle.checked) return
+  if (!wireStreamAudioAnalyser() || !audioCtx) return
+  if (audioCtx.state === 'suspended') {
+    try {
+      await audioCtx.resume()
+    } catch {
+      // gesture / policy
+    }
+  }
+}
+
+function bandEnergyHz(
+  data: Uint8Array<ArrayBuffer>,
+  f0: number,
+  f1: number,
+  sampleRate: number,
+): number {
+  const binCount = data.length
+  const nyquist = sampleRate * 0.5
+  const i0 = Math.max(0, Math.floor((f0 / nyquist) * binCount))
+  const i1 = Math.min(binCount - 1, Math.ceil((f1 / nyquist) * binCount))
+  if (i1 < i0) return 0
+  let peak = 0
+  let sum = 0
+  for (let i = i0; i <= i1; i++) {
+    const v = data[i] / 255
+    sum += v
+    if (v > peak) peak = v
+  }
+  const avg = sum / (i1 - i0 + 1)
+  return avg * 0.3 + peak * 0.7
+}
+
+function readVjBands() {
+  const idle = { bass: 0, lowMid: 0, highMid: 0, high: 0 }
+  if (!audioAnalyser || !audioFreqBuf || !audioCtx) return idle
+  audioAnalyser.getByteFrequencyData(audioFreqBuf)
+  const sr = audioCtx.sampleRate
+  return {
+    bass: bandEnergyHz(audioFreqBuf, 32, 140, sr),
+    lowMid: bandEnergyHz(audioFreqBuf, 140, 520, sr),
+    highMid: bandEnergyHz(audioFreqBuf, 520, 2400, sr),
+    high: bandEnergyHz(audioFreqBuf, 2400, 11000, sr),
+  }
+}
+
+function followEnvelope(current: number, target: number, attack: number, release: number) {
+  const k = target > current ? attack : release
+  return current + (target - current) * k
+}
+
+function updateVjToggleUi() {
+  const soundOn = soundToggle.checked
+  vjToggle.disabled = !soundOn
+  vjToggleLabel.classList.toggle('disabled', !soundOn)
+  vjAngleRow.classList.toggle('disabled', !vjLive)
+  for (const btn of vjAngleButtons) btn.disabled = !vjLive
+  if (!soundOn && vjLive) setVjLive(false)
+}
+
+function loadVjLive() {
+  try {
+    return localStorage.getItem(VJ_STORAGE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function setVjLive(on: boolean) {
+  vjLive = on && soundToggle.checked
+  vjToggle.checked = vjLive
+  try {
+    localStorage.setItem(VJ_STORAGE_KEY, vjLive ? '1' : '0')
+  } catch {
+    // private browsing
+  }
+  if (!vjLive) {
+    vjZoomMul = 1
+    vjPanOffset[0] = 0
+    vjPanOffset[1] = 0
+    vjPanPolarR = 0
+    vjPanPolarTheta = 0
+    resetVjBeatTracker()
+    updateVjToggleUi()
+    return
+  }
+  resetVjBeatTracker()
+  vjBandEnv.bass = 0
+  vjBandEnv.lowMid = 0
+  vjBandEnv.highMid = 0
+  vjBandEnv.high = 0
+  vjZoomMul = 1
+  vjPanOffset[0] = 0
+  vjPanOffset[1] = 0
+  vjPanAngle = 0
+  vjPanPolarR = 0
+  vjPanPolarTheta = 0
+  void resumeStreamAudioContext()
+  updateVjToggleUi()
+}
+
+/** Angle from center: three bands placed 120° apart; radius follows their level. */
+function vjPanWeight(level: number, floor: number, gain: number) {
+  const x = Math.max(0, level - floor)
+  return Math.pow(x, VJ_PAN_BAND_CONTRAST) * gain
+}
+
+function vjSteerAngleFromWeights(w0: number, w1: number, w2: number) {
+  const k = VJ_ANGLE_SHARPNESS
+  const e0 = Math.exp(w0 * k)
+  const e1 = Math.exp(w1 * k)
+  const e2 = Math.exp(w2 * k)
+  const sum = e0 + e1 + e2
+  if (sum < 1e-8) return vjPanAngle
+  const sinSum =
+    e0 * Math.sin(vjChannelAngles[0]) +
+    e1 * Math.sin(vjChannelAngles[1]) +
+    e2 * Math.sin(vjChannelAngles[2])
+  const cosSum =
+    e0 * Math.cos(vjChannelAngles[0]) +
+    e1 * Math.cos(vjChannelAngles[1]) +
+    e2 * Math.cos(vjChannelAngles[2])
+  return Math.atan2(sinSum / sum, cosSum / sum)
+}
+
+function vjCenterPanTarget(lowMid: number, highMid: number, high: number) {
+  const floor = VJ_PAN_BAND_FLOOR
+  const w0 = vjPanWeight(lowMid, floor, VJ_LOW_MID_STEER_GAIN)
+  const w1 = vjPanWeight(highMid, floor, VJ_HIGH_MID_STEER_GAIN)
+  const w2 = vjPanWeight(high, floor, VJ_HIGH_STEER_GAIN)
+  vjPanAngle = vjSteerAngleFromWeights(w0, w1, w2)
+  const vecLen = w0 + w1 + w2
+  const highAmt = Math.max(0, high - floor)
+  const strength = Math.min(1, vecLen / 0.42)
+  const bandSpread =
+    Math.max(lowMid, highMid, high) - Math.min(lowMid, highMid, high)
+  const level = Math.max(
+    0,
+    (lowMid + highMid + high * VJ_HIGH_STEER_GAIN) / (2 + VJ_HIGH_STEER_GAIN) -
+      floor,
+  )
+  const drive = Math.min(
+    1,
+    strength *
+      Math.min(1, level / 0.42) *
+      (0.58 + highAmt * 0.48) *
+      (0.68 + bandSpread * 0.62),
+  )
+  const radius = drive * VJ_PAN_OFFSET_MAX
+  const cornerBoost =
+    1 /
+    Math.max(
+      Math.SQRT1_2,
+      Math.max(Math.abs(Math.cos(vjPanAngle)), Math.abs(Math.sin(vjPanAngle))),
+    )
+  const rawReach = radius * cornerBoost
+  const minReach = VJ_PAN_OFFSET_MAX * VJ_STEER_MIN_RADIUS_RATIO
+  const bandHot =
+    Math.max(lowMid, highMid, high) > floor + 0.02
+  const reach = bandHot ? Math.max(minReach, rawReach) : 0
+  return {
+    x: Math.cos(vjPanAngle) * reach,
+    y: Math.sin(vjPanAngle) * reach,
+  }
+}
+
+function feedbackZoom() {
+  const z = params.zoom * (vjLive ? vjZoomMul : 1)
+  return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z))
+}
+
+function feedbackLookAt(): [number, number] {
+  if (!vjLive) return params.lookAt
+  const pan: [number, number] = [
+    params.lookAt[0] + vjPanOffset[0],
+    params.lookAt[1] + vjPanOffset[1],
+  ]
+  clampPan(pan)
+  return pan
+}
+
+function clampVjPanOffset() {
+  const headroomX = Math.min(
+    PAN_MAX - params.lookAt[0],
+    params.lookAt[0] - PAN_MIN,
+  )
+  const headroomY = Math.min(
+    PAN_MAX - params.lookAt[1],
+    params.lookAt[1] - PAN_MIN,
+  )
+  vjPanOffset[0] = Math.min(headroomX, Math.max(-headroomX, vjPanOffset[0]))
+  vjPanOffset[1] = Math.min(headroomY, Math.max(-headroomY, vjPanOffset[1]))
+}
+
+/** Audio layers on user zoom / pan — manual mouse / wheel / keys unchanged. */
+function applyLiveVjMotion(dtSec: number) {
+  if (!vjLive || !streamIsAudible()) {
+    const decay = Math.min(1, dtSec * 12)
+    vjZoomMul += (1 - vjZoomMul) * decay
+    vjPanOffset[0] += (0 - vjPanOffset[0]) * decay
+    vjPanOffset[1] += (0 - vjPanOffset[1]) * decay
+    return
+  }
+  if (!audioAnalyser || !audioCtx || !audioFreqBuf) {
+    void resumeStreamAudioContext()
+    return
+  }
+  if (audioCtx.state !== 'running') {
+    void resumeStreamAudioContext()
+    return
+  }
+
+  const raw = readVjBands()
+  const frameRate = 1 / Math.max(dtSec, 1 / 240)
+
+  const bassAttack = Math.min(0.62, 0.26 * frameRate)
+  const bassRelease = Math.min(0.16, 0.06 * frameRate)
+  vjBandEnv.bass = followEnvelope(
+    vjBandEnv.bass,
+    raw.bass,
+    bassAttack,
+    bassRelease,
+  )
+  const panAttack = Math.min(0.68, 0.24 * frameRate)
+  const panRelease = Math.min(0.16, 0.055 * frameRate)
+  vjBandEnv.lowMid = followEnvelope(
+    vjBandEnv.lowMid,
+    raw.lowMid,
+    panAttack,
+    panRelease,
+  )
+  vjBandEnv.highMid = followEnvelope(
+    vjBandEnv.highMid,
+    raw.highMid,
+    panAttack,
+    panRelease,
+  )
+  vjBandEnv.high = followEnvelope(
+    vjBandEnv.high,
+    raw.high,
+    panAttack,
+    panRelease,
+  )
+
+  const bass = Math.max(0, vjBandEnv.bass - VJ_BASS_FLOOR)
+  const span = VJ_BASS_ZOOM_SPAN * VJ_BASS_REACTIVITY
+  const targetMul = 1 - span + bass * (2 * span)
+  const cappedMul = Math.min(
+    ZOOM_MAX / Math.max(ZOOM_MIN, params.zoom),
+    Math.max(ZOOM_MIN / params.zoom, targetMul),
+  )
+  const zoomSmooth = 1 - Math.pow(0.028, dtSec * 60)
+  vjZoomMul += (cappedMul - vjZoomMul) * zoomSmooth
+
+  const mix = VJ_STEER_RAW_MIX
+  const steerLow = vjBandEnv.lowMid * (1 - mix) + raw.lowMid * mix
+  const steerMid = vjBandEnv.highMid * (1 - mix) + raw.highMid * mix
+  const steerHigh = vjBandEnv.high * (1 - mix) + raw.high * mix
+  const panTarget = vjCenterPanTarget(steerLow, steerMid, steerHigh)
+  const targetR = Math.hypot(panTarget.x, panTarget.y)
+  const targetTheta = Math.atan2(panTarget.y, panTarget.x)
+  const angleSmooth = 1 - Math.pow(0.14, dtSec * 60)
+  const radiusSmooth = 1 - Math.pow(0.02, dtSec * 60)
+  let deltaTheta = targetTheta - vjPanPolarTheta
+  deltaTheta = Math.atan2(Math.sin(deltaTheta), Math.cos(deltaTheta))
+  vjPanPolarTheta +=
+    deltaTheta * angleSmooth * Math.min(2.4, VJ_STEER_ANGLE_GAIN)
+  const spreadSpin =
+    (steerMid - steerLow) * 1.35 + (steerHigh - steerMid) * 0.95
+  vjPanPolarTheta += spreadSpin * dtSec * 2.4
+  vjPanPolarR += (targetR - vjPanPolarR) * radiusSmooth
+  vjPanOffset[0] = Math.cos(vjPanPolarTheta) * vjPanPolarR
+  vjPanOffset[1] = Math.sin(vjPanPolarTheta) * vjPanPolarR
+  clampVjPanOffset()
+
+  updateVjBeatTracker(performance.now(), raw.bass, vjBandEnv.bass)
+}
 
 let soundPendingPlay = false
 
@@ -348,6 +963,116 @@ function streamIsAudible() {
   )
 }
 
+function loadSavedStreamUrl() {
+  try {
+    const saved = localStorage.getItem(STREAM_URL_STORAGE_KEY)?.trim()
+    if (saved) return saved
+    return localStorage.getItem('crt-stream-custom-url')?.trim() ?? ''
+  } catch {
+    return ''
+  }
+}
+
+const resolvedPlsCache = new Map<string, string>()
+
+function parsePlsFirstStream(text: string) {
+  const entries = [...text.matchAll(/^File\d+=(.+)$/gim)].map((m) => m[1].trim())
+  if (entries.length === 0) {
+    const http = text.match(/^(https?:\/\/\S+)/m)
+    if (http) return http[1].trim()
+    throw new Error('PLS has no stream entries')
+  }
+  return entries[0]
+}
+
+function parseM3uFirstStream(text: string) {
+  for (const line of text.split(/\r?\n/)) {
+    const t = line.trim()
+    if (t && !t.startsWith('#')) return t
+  }
+  throw new Error('M3U has no stream entries')
+}
+
+function isPlaylistStreamUrl(url: string) {
+  return /\.(pls|m3u8?)(\?.*)?$/i.test(url)
+}
+
+async function resolveStreamPlaybackUrl(url: string) {
+  if (!isPlaylistStreamUrl(url)) return url
+  const cached = resolvedPlsCache.get(url)
+  if (cached) return cached
+  const res = await fetch(url)
+  if (!res.ok) throw new Error(`playlist HTTP ${res.status}`)
+  const body = await res.text()
+  const stream = /\.m3u8?(\?.*)?$/i.test(url)
+    ? parseM3uFirstStream(body)
+    : parsePlsFirstStream(body)
+  resolvedPlsCache.set(url, stream)
+  return stream
+}
+
+function loadPastedStream() {
+  const url = customStreamInput.value.trim()
+  if (!url) {
+    soundHint.textContent = 'paste a stream URL, then load or Enter'
+    soundHint.hidden = !soundToggle.checked
+    return
+  }
+  void applyPastedStream()
+}
+
+function setStreamSource(url: string) {
+  if (!url) return
+  const wasPlaying = streamIsAudible()
+  bgAudio.pause()
+  bgAudio.src = url
+  bgAudio.load()
+  if (soundToggle.checked) {
+    soundPendingPlay = true
+    updateSoundHint()
+    if (wasPlaying) attemptStreamPlay()
+  }
+}
+
+function saveStreamUrl(url: string) {
+  try {
+    localStorage.setItem(STREAM_URL_STORAGE_KEY, url)
+  } catch {
+    // private browsing
+  }
+}
+
+async function applyPastedStream(options?: { reloadAudio?: boolean }) {
+  const url = customStreamInput.value.trim()
+  if (!url) {
+    soundHint.textContent = 'paste a stream URL, then load or Enter'
+    soundHint.hidden = !soundToggle.checked
+    return false
+  }
+  saveStreamUrl(url)
+  if (isPlaylistStreamUrl(url) && soundToggle.checked) {
+    soundHint.textContent = 'resolving playlist…'
+    soundHint.hidden = false
+  }
+  let playUrl: string
+  try {
+    playUrl = await resolveStreamPlaybackUrl(url)
+  } catch {
+    soundHint.textContent = 'stream blocked or unavailable — check the URL'
+    soundHint.hidden = !soundToggle.checked
+    return false
+  }
+  if (options?.reloadAudio !== false) setStreamSource(playUrl)
+  soundHint.textContent = 'click anywhere to start radio'
+  updateSoundHint()
+  return true
+}
+
+function applyInitialStreamUrl() {
+  customStreamInput.value = loadSavedStreamUrl()
+  if (customStreamInput.value) void applyPastedStream({ reloadAudio: true })
+}
+
 function updateSoundHint() {
   soundHint.hidden = !(soundToggle.checked && soundPendingPlay)
 }
@@ -355,6 +1080,11 @@ function updateSoundHint() {
 function attemptStreamPlay() {
   if (!soundToggle.checked) {
     updateSoundHint()
+    return
+  }
+  if (!customStreamInput.value.trim() && !bgAudio.currentSrc) {
+    soundHint.textContent = 'paste a stream URL and load'
+    soundHint.hidden = false
     return
   }
   if (streamIsAudible()) {
@@ -369,6 +1099,7 @@ function attemptStreamPlay() {
   if (playPromise === undefined) return
   void playPromise
     .then(() => {
+      void resumeStreamAudioContext()
       soundPendingPlay = !streamIsAudible()
       updateSoundHint()
     })
@@ -381,9 +1112,11 @@ function attemptStreamPlay() {
 function attemptStreamPlayFromUserGesture() {
   if (!soundToggle.checked) return
   attemptStreamPlay()
+  void resumeStreamAudioContext()
 }
 
 bgAudio.addEventListener('playing', () => {
+  void resumeStreamAudioContext()
   soundPendingPlay = false
   updateSoundHint()
 })
@@ -423,22 +1156,54 @@ function setStreamSound(on: boolean) {
   if (!on) {
     soundPendingPlay = false
     bgAudio.pause()
+    setVjLive(false)
+    updateVjToggleUi()
     updateSoundHint()
     return
   }
+  updateVjToggleUi()
   attemptStreamPlay()
+  void resumeStreamAudioContext()
 }
 
 soundToggleLabel.addEventListener('pointerdown', (e) => e.stopPropagation())
-dfmLink.addEventListener('pointerdown', (e) => e.stopPropagation())
+vjToggleLabel.addEventListener('pointerdown', (e) => e.stopPropagation())
+customStreamLabel.addEventListener('pointerdown', (e) => e.stopPropagation())
+customStreamInput.addEventListener('pointerdown', (e) => e.stopPropagation())
+customStreamApply.addEventListener('pointerdown', (e) => e.stopPropagation())
+customStreamApply.addEventListener('click', (e) => {
+  e.preventDefault()
+  e.stopPropagation()
+  loadPastedStream()
+})
+customStreamInput.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter') return
+  e.preventDefault()
+  loadPastedStream()
+})
+customStreamInput.addEventListener('paste', () => {
+  requestAnimationFrame(() => {
+    if (customStreamInput.value.trim()) loadPastedStream()
+  })
+})
 soundToggle.addEventListener('change', () => {
   setStreamSound(soundToggle.checked)
+})
+vjToggle.addEventListener('change', () => {
+  setVjLive(vjToggle.checked)
+  if (vjToggle.checked) void resumeStreamAudioContext()
 })
 soundToggle.addEventListener('click', () => {
   if (soundToggle.checked) attemptStreamPlay()
 })
 
+buildVjAngleRow()
+applyInitialStreamUrl()
 applyInitialSoundState()
+updateVjToggleUi()
+if (soundToggle.checked && loadVjLive()) {
+  setVjLive(true)
+}
 setupInstalledPwaFullscreen()
 
 window.addEventListener('load', () => {
@@ -549,6 +1314,73 @@ let width = 0
 let height = 0
 let simSize = 0
 let readIdx = 0
+
+function sampleFboLuminance(target: Fbo, ux: number, uy: number, side: number) {
+  const x = Math.max(0, Math.min(target.w - side, Math.floor(ux * target.w - side * 0.5)))
+  const y = Math.max(0, Math.min(target.h - side, Math.floor(uy * target.h - side * 0.5)))
+  gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo)
+  gl.readPixels(x, y, side, side, gl.RGBA, gl.UNSIGNED_BYTE, blackLoopPixels)
+  return meanRgbFromBlackLoopPixels(side * side)
+}
+
+function feedbackBufferPeakLuminance(target: Fbo) {
+  const side = BLACK_LOOP_SAMPLE
+  const spots: [number, number][] = [
+    [0.5, 0.5],
+    [0.22, 0.5],
+    [0.78, 0.5],
+    [0.5, 0.22],
+    [0.5, 0.78],
+    [0.22, 0.22],
+    [0.78, 0.78],
+  ]
+  gl.finish()
+  let peak = 0
+  for (const [ux, uy] of spots) {
+    peak = Math.max(peak, sampleFboLuminance(target, ux, uy, side))
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+  return peak
+}
+
+function canvasPeakLuminance() {
+  if (width < 1 || height < 1) return 1
+  const side = BLACK_LOOP_SAMPLE
+  const x = Math.max(0, Math.min(width - side, Math.floor(width * 0.5 - side * 0.5)))
+  const y = Math.max(0, Math.min(height - side, Math.floor(height * 0.5 - side * 0.5)))
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+  gl.readPixels(x, y, side, side, gl.RGBA, gl.UNSIGNED_BYTE, blackLoopPixels)
+  return meanRgbFromBlackLoopPixels(side * side)
+}
+
+function maybeRecoverBlackFeedbackLoop(sampleTarget: Fbo) {
+  if (!fbos) return
+  if (blackLoopCooldown > 0) {
+    blackLoopCooldown--
+    return
+  }
+  if (runFrame < BLACK_LOOP_MIN_RUN_FRAME) return
+
+  blackLoopCheckTimer++
+  if (blackLoopCheckTimer < BLACK_LOOP_CHECK_INTERVAL) return
+  blackLoopCheckTimer = 0
+
+  const bufPeak = feedbackBufferPeakLuminance(sampleTarget)
+  const screenPeak = canvasPeakLuminance()
+  const loopIsBlack =
+    bufPeak < BLACK_LOOP_BUF_LUM_MAX && screenPeak < BLACK_LOOP_SCREEN_LUM_MAX
+
+  if (loopIsBlack) {
+    blackLoopStreak++
+    if (blackLoopStreak >= BLACK_LOOP_STREAK_NEEDED) {
+      levelCamera()
+      blackLoopStreak = 0
+      blackLoopCooldown = BLACK_LOOP_COOLDOWN_FRAMES
+    }
+  } else {
+    blackLoopStreak = 0
+  }
+}
 
 function viewCssSize() {
   const vv = window.visualViewport
@@ -910,6 +1742,38 @@ window.addEventListener('keydown', (e) => {
     cycleColorMode(1)
     return
   }
+  if (vjLive && e.shiftKey) {
+    if (e.key === 'ArrowLeft') {
+      nudgeVjChannelAngle(0, -1)
+      e.preventDefault()
+      return
+    }
+    if (e.key === 'ArrowRight') {
+      nudgeVjChannelAngle(0, 1)
+      e.preventDefault()
+      return
+    }
+    if (e.key === 'ArrowUp') {
+      nudgeVjChannelAngle(1, -1)
+      e.preventDefault()
+      return
+    }
+    if (e.key === 'ArrowDown') {
+      nudgeVjChannelAngle(1, 1)
+      e.preventDefault()
+      return
+    }
+    if (e.key === '[') {
+      nudgeVjChannelAngle(2, -1)
+      e.preventDefault()
+      return
+    }
+    if (e.key === ']') {
+      nudgeVjChannelAngle(2, 1)
+      e.preventDefault()
+      return
+    }
+  }
   switch (e.key) {
     case 'ArrowLeft':
       nudgePan(-PAN_STEP, 0)
@@ -933,31 +1797,48 @@ window.addEventListener('keydown', (e) => {
 let hueShift = 0
 let frame = 0
 const start = performance.now()
+let lastDrawTime = performance.now()
 
 function updateMonitor() {
-  const focal = zoomToFocalMm(params.zoom)
+  const focal = zoomToFocalMm(feedbackZoom())
   const tilt =
     params.tiltDeg === 0 ? '0.00' : params.tiltDeg.toFixed(2)
   const beams = starBeamsEstimate(params.tiltDeg)
   const beamLine =
     beams > 0 ? `\nbeams ~${beams}` : ''
-  monitorStats.textContent = [
+  const pan = feedbackLookAt()
+  const lines = [
     `focal ${focal.toFixed(1)} mm`,
     `tilt ${tilt}°`,
-    `pan ${params.lookAt[0].toFixed(4)}, ${params.lookAt[1].toFixed(4)}`,
-  ].join('\n') + beamLine
+    `pan ${pan[0].toFixed(4)}, ${pan[1].toFixed(4)}`,
+  ]
+  if (vjLive) {
+    const meter =
+      audioCtx?.state === 'running'
+        ? `${Math.round(vjBandEnv.bass * 100)}%`
+        : audioCtx?.state ?? 'off'
+    lines.push(`vj bass ${meter}`)
+    lines.push(`vj bpm ~${Math.round(vjBpm)} · bar beat ${vjBeatInBar}/${VJ_BEATS_PER_BAR}`)
+  }
+  monitorStats.textContent = lines.join('\n') + beamLine
   viewModeBtn.textContent = `view ${COLOR_MODE_LABELS[colorMode]}`
 }
 
 updateMonitor()
 
 function draw() {
+  const now = performance.now()
+  const dtSec = Math.min(0.05, (now - lastDrawTime) * 0.001)
+  lastDrawTime = now
+
+  applyLiveVjMotion(dtSec)
+
   const writeIdx = 1 - readIdx
   const read = fbos[readIdx]
   const write = fbos[writeIdx]
 
   hueShift = (hueShift + params.hueRate) % 1
-  const t = (performance.now() - start) * 0.001
+  const t = (now - start) * 0.001
 
   const tiltDeg =
     Math.abs(params.tiltDeg) <= TILT_SNAP_DEG ? 0 : params.tiltDeg
@@ -971,9 +1852,10 @@ function draw() {
   gl.activeTexture(gl.TEXTURE0)
   gl.bindTexture(gl.TEXTURE_2D, read.tex)
   gl.uniform1i(uFeedback.prev, 0)
-  gl.uniform1f(uFeedback.zoom, params.zoom)
+  gl.uniform1f(uFeedback.zoom, feedbackZoom())
   gl.uniform1f(uFeedback.tiltRad, tiltRad)
-  gl.uniform2f(uFeedback.lookAt, params.lookAt[0], params.lookAt[1])
+  const lookAt = feedbackLookAt()
+  gl.uniform2f(uFeedback.lookAt, lookAt[0], lookAt[1])
   gl.uniform1f(uFeedback.decay, params.decay)
   gl.uniform1f(uFeedback.contrast, params.contrast)
   gl.uniform1f(uFeedback.hueShift, hueShift)
@@ -998,6 +1880,9 @@ function draw() {
 
   readIdx = writeIdx
   frame++
+  runFrame++
+  maybeRecoverBlackFeedbackLoop(write)
+
   if (monitorVisible) updateMonitor()
 
   requestAnimationFrame(draw)
