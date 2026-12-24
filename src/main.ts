@@ -352,11 +352,17 @@ const VJ_CHANNEL_ANGLE_DEFAULT: [number, number, number] = [
 const VJ_ANGLE_NUDGE_RAD = (6 * Math.PI) / 180
 const VJ_ANGLES_STORAGE_KEY = 'crt-vj-channel-angles'
 
-const bgAudio = document.createElement('audio')
-bgAudio.preload = 'none'
-bgAudio.crossOrigin = 'anonymous'
-bgAudio.setAttribute('playsinline', '')
-document.body.appendChild(bgAudio)
+function createBgAudioElement() {
+  const el = document.createElement('audio')
+  el.preload = 'none'
+  el.volume = 1
+  el.setAttribute('playsinline', '')
+  document.body.appendChild(el)
+  return el
+}
+
+let bgAudioAbort: AbortController | null = null
+let bgAudio = createBgAudioElement()
 
 const soundRow = document.createElement('div')
 soundRow.id = 'monitor-sound'
@@ -632,11 +638,58 @@ function nudgeVjChannelAngle(index: 0 | 1 | 2, dir: -1 | 1) {
   updateVjAngleUi()
 }
 
+function teardownVjAudioTap() {
+  try {
+    audioAnalyser?.disconnect()
+  } catch {
+    // already disconnected
+  }
+  void audioCtx?.close()
+  audioCtx = null
+  audioAnalyser = null
+  audioFreqBuf = null
+  streamAudioWired = false
+}
+
+function currentStreamPlaybackUrl() {
+  return customStreamInput.value.trim() || bgAudio.currentSrc
+}
+
+function swapBgAudioElement(options: { crossOrigin: boolean }) {
+  const url = currentStreamPlaybackUrl()
+  const wasPlaying = streamIsAudible()
+  teardownVjAudioTap()
+  bgAudioAbort?.abort()
+  bgAudio.pause()
+  bgAudio.remove()
+  bgAudio = createBgAudioElement()
+  if (options.crossOrigin) bgAudio.crossOrigin = 'anonymous'
+  attachBgAudioListeners()
+  if (url) {
+    bgAudio.src = url
+    bgAudio.load()
+    if (wasPlaying && soundToggle.checked) soundPendingPlay = true
+  }
+  updateSoundHint()
+}
+
+function resetBgAudioForPlaybackOnly() {
+  if (!streamAudioWired && bgAudio.crossOrigin !== 'anonymous') return
+  swapBgAudioElement({ crossOrigin: false })
+  if (soundToggle.checked) attemptStreamPlay()
+}
+
+function prepareBgAudioForVj() {
+  if (streamAudioWired && bgAudio.crossOrigin === 'anonymous') return
+  swapBgAudioElement({ crossOrigin: true })
+}
+
 /**
- * One-time Web Audio tap: element → speakers + analyser (FFT needs this path).
- * Must resume AudioContext from a user gesture while sound is on.
+ * Live VJ: element → speakers + analyser (needs running AudioContext while VJ on).
+ * Fresh `<audio>` on VJ enable so MediaElementSource can attach once.
  */
 function wireStreamAudioAnalyser(): boolean {
+  if (!vjLive) return false
   if (streamAudioWired && audioAnalyser && audioCtx) return true
   try {
     audioCtx = new AudioContext()
@@ -652,16 +705,13 @@ function wireStreamAudioAnalyser(): boolean {
     streamAudioWired = true
     return true
   } catch {
-    audioCtx = null
-    audioAnalyser = null
-    audioFreqBuf = null
-    streamAudioWired = false
+    teardownVjAudioTap()
     return false
   }
 }
 
 async function resumeStreamAudioContext() {
-  if (!soundToggle.checked) return
+  if (!soundToggle.checked || !vjLive) return
   if (!wireStreamAudioAnalyser() || !audioCtx) return
   if (audioCtx.state === 'suspended') {
     try {
@@ -738,6 +788,8 @@ function setVjLive(on: boolean) {
     // private browsing
   }
   if (!vjLive) {
+    teardownVjAudioTap()
+    resetBgAudioForPlaybackOnly()
     vjZoomMul = 1
     vjPanOffset[0] = 0
     vjPanOffset[1] = 0
@@ -758,6 +810,7 @@ function setVjLive(on: boolean) {
   vjPanAngle = 0
   vjPanPolarR = 0
   vjPanPolarTheta = 0
+  prepareBgAudioForVj()
   void resumeStreamAudioContext()
   updateVjToggleUi()
 }
@@ -1007,30 +1060,25 @@ async function resolveStreamPlaybackUrl(url: string) {
   const stream = /\.m3u8?(\?.*)?$/i.test(url)
     ? parseM3uFirstStream(body)
     : parsePlsFirstStream(body)
-  resolvedPlsCache.set(url, stream)
-  return stream
-}
-
-function loadPastedStream() {
-  const url = customStreamInput.value.trim()
-  if (!url) {
-    soundHint.textContent = 'paste a stream URL, then load or Enter'
-    soundHint.hidden = !soundToggle.checked
-    return
-  }
-  void applyPastedStream()
+  const absolute = new URL(stream, url).href
+  resolvedPlsCache.set(url, absolute)
+  return absolute
 }
 
 function setStreamSource(url: string) {
   if (!url) return
   const wasPlaying = streamIsAudible()
   bgAudio.pause()
+  bgAudio.removeAttribute('src')
+  bgAudio.load()
   bgAudio.src = url
   bgAudio.load()
   if (soundToggle.checked) {
     soundPendingPlay = true
     updateSoundHint()
-    if (wasPlaying) attemptStreamPlay()
+    attemptStreamPlay()
+  } else if (wasPlaying) {
+    bgAudio.pause()
   }
 }
 
@@ -1068,13 +1116,30 @@ async function applyPastedStream(options?: { reloadAudio?: boolean }) {
   return true
 }
 
-function applyInitialStreamUrl() {
+async function applyInitialStreamUrl() {
   customStreamInput.value = loadSavedStreamUrl()
-  if (customStreamInput.value) void applyPastedStream({ reloadAudio: true })
+  if (customStreamInput.value) {
+    await applyPastedStream({ reloadAudio: true })
+  }
+  updateSoundHint()
 }
 
 function updateSoundHint() {
-  soundHint.hidden = !(soundToggle.checked && soundPendingPlay)
+  if (!soundToggle.checked) {
+    soundHint.hidden = true
+    return
+  }
+  if (streamIsAudible()) {
+    soundHint.hidden = true
+    return
+  }
+  const hasUrl = Boolean(customStreamInput.value.trim() || bgAudio.currentSrc)
+  if (!hasUrl) {
+    soundHint.textContent = 'paste a stream URL, then load'
+  } else if (!bgAudio.error && soundPendingPlay) {
+    soundHint.textContent = 'tap canvas or load to start radio'
+  }
+  soundHint.hidden = false
 }
 
 function attemptStreamPlay() {
@@ -1099,35 +1164,73 @@ function attemptStreamPlay() {
   if (playPromise === undefined) return
   void playPromise
     .then(() => {
-      void resumeStreamAudioContext()
+      if (vjLive) void resumeStreamAudioContext()
       soundPendingPlay = !streamIsAudible()
       updateSoundHint()
     })
-    .catch(() => {
+    .catch((err: unknown) => {
       soundPendingPlay = true
+      const blocked =
+        err instanceof DOMException &&
+        (err.name === 'NotAllowedError' || err.name === 'AbortError')
+      if (blocked) {
+        soundHint.textContent = 'click canvas or toggle sound again to start radio'
+        soundHint.hidden = !soundToggle.checked
+      }
       updateSoundHint()
     })
 }
 
-function attemptStreamPlayFromUserGesture() {
+async function attemptStreamPlayFromUserGesture() {
   if (!soundToggle.checked) return
+  if (vjLive) await resumeStreamAudioContext()
   attemptStreamPlay()
-  void resumeStreamAudioContext()
 }
 
-bgAudio.addEventListener('playing', () => {
-  void resumeStreamAudioContext()
-  soundPendingPlay = false
-  updateSoundHint()
-})
-bgAudio.addEventListener('pause', () => {
-  if (soundToggle.checked) soundPendingPlay = true
-  updateSoundHint()
-})
-bgAudio.addEventListener('error', () => {
-  soundPendingPlay = true
-  updateSoundHint()
-})
+function attachBgAudioListeners() {
+  bgAudioAbort?.abort()
+  bgAudioAbort = new AbortController()
+  const { signal } = bgAudioAbort
+  bgAudio.addEventListener(
+    'playing',
+    () => {
+      if (vjLive) void resumeStreamAudioContext()
+      soundPendingPlay = false
+      updateSoundHint()
+    },
+    { signal },
+  )
+  bgAudio.addEventListener(
+    'pause',
+    () => {
+      if (soundToggle.checked) soundPendingPlay = true
+      updateSoundHint()
+    },
+    { signal },
+  )
+  bgAudio.addEventListener(
+    'error',
+    () => {
+      soundPendingPlay = true
+      const code = bgAudio.error?.code
+      if (code === MediaError.MEDIA_ERR_NETWORK) {
+        soundHint.textContent = 'stream network error — check URL or connection'
+      } else if (code === MediaError.MEDIA_ERR_DECODE) {
+        soundHint.textContent = 'stream format not supported in this browser'
+      } else if (code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED) {
+        soundHint.textContent =
+          'stream URL not supported — use direct .mp3 / icecast (live VJ needs CORS)'
+      } else if (code != null) {
+        soundHint.textContent = 'stream failed — check the URL'
+      }
+      soundHint.hidden = !soundToggle.checked
+      updateSoundHint()
+    },
+    { signal },
+  )
+}
+
+attachBgAudioListeners()
 
 function tryAutoplaySoundIfEnabled() {
   if (!soundToggle.checked) return
@@ -1163,7 +1266,7 @@ function setStreamSound(on: boolean) {
   }
   updateVjToggleUi()
   attemptStreamPlay()
-  void resumeStreamAudioContext()
+  updateSoundHint()
 }
 
 soundToggleLabel.addEventListener('pointerdown', (e) => e.stopPropagation())
@@ -1174,16 +1277,32 @@ customStreamApply.addEventListener('pointerdown', (e) => e.stopPropagation())
 customStreamApply.addEventListener('click', (e) => {
   e.preventDefault()
   e.stopPropagation()
-  loadPastedStream()
+  void (async () => {
+    const url = customStreamInput.value.trim()
+    if (!url) {
+      soundHint.textContent = 'paste a stream URL, then load or Enter'
+      soundHint.hidden = !soundToggle.checked
+      return
+    }
+    const ok = await applyPastedStream()
+    if (ok) await attemptStreamPlayFromUserGesture()
+  })()
 })
 customStreamInput.addEventListener('keydown', (e) => {
   if (e.key !== 'Enter') return
   e.preventDefault()
-  loadPastedStream()
+  void (async () => {
+    const ok = await applyPastedStream()
+    if (ok) await attemptStreamPlayFromUserGesture()
+  })()
 })
 customStreamInput.addEventListener('paste', () => {
   requestAnimationFrame(() => {
-    if (customStreamInput.value.trim()) loadPastedStream()
+    void (async () => {
+      if (!customStreamInput.value.trim()) return
+      const ok = await applyPastedStream()
+      if (ok) await attemptStreamPlayFromUserGesture()
+    })()
   })
 })
 soundToggle.addEventListener('change', () => {
@@ -1191,19 +1310,26 @@ soundToggle.addEventListener('change', () => {
 })
 vjToggle.addEventListener('change', () => {
   setVjLive(vjToggle.checked)
-  if (vjToggle.checked) void resumeStreamAudioContext()
+  if (vjToggle.checked) {
+    void (async () => {
+      await resumeStreamAudioContext()
+      await attemptStreamPlayFromUserGesture()
+    })()
+  }
 })
 soundToggle.addEventListener('click', () => {
-  if (soundToggle.checked) attemptStreamPlay()
+  if (soundToggle.checked) void attemptStreamPlayFromUserGesture()
 })
 
 buildVjAngleRow()
-applyInitialStreamUrl()
-applyInitialSoundState()
-updateVjToggleUi()
-if (soundToggle.checked && loadVjLive()) {
-  setVjLive(true)
-}
+void (async () => {
+  await applyInitialStreamUrl()
+  applyInitialSoundState()
+  updateVjToggleUi()
+  if (soundToggle.checked && loadVjLive()) {
+    setVjLive(true)
+  }
+})()
 setupInstalledPwaFullscreen()
 
 window.addEventListener('load', () => {
@@ -1813,10 +1939,14 @@ function updateMonitor() {
     `pan ${pan[0].toFixed(4)}, ${pan[1].toFixed(4)}`,
   ]
   if (vjLive) {
-    const meter =
-      audioCtx?.state === 'running'
-        ? `${Math.round(vjBandEnv.bass * 100)}%`
-        : audioCtx?.state ?? 'off'
+    let meter: string
+    if (!streamAudioWired) meter = 'tap canvas to wire'
+    else if (audioCtx?.state === 'running') {
+      meter = `${Math.round(vjBandEnv.bass * 100)}%`
+    } else {
+      meter =
+        audioCtx?.state === 'suspended' ? 'tap canvas' : (audioCtx?.state ?? 'off')
+    }
     lines.push(`vj bass ${meter}`)
     lines.push(`vj bpm ~${Math.round(vjBpm)} · bar beat ${vjBeatInBar}/${VJ_BEATS_PER_BAR}`)
   }
